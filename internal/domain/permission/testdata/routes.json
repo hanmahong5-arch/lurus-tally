@@ -62,6 +62,7 @@
   "POST /api/v1/intake/:id/accept": "intake.accept",
   "POST /api/v1/intake/:id/lock": "intake.accept",
   "POST /api/v1/intake/:id/reject": "intake.accept",
+  "POST /api/v1/intake/:id/tax": "intake.accept",
   "POST /api/v1/invoices": "invoice.manage",
   "POST /api/v1/invoices/:id/red": "invoice.manage",
   "POST /api/v1/invoices/:id/void": "invoice.manage",

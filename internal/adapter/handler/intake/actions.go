@@ -238,7 +238,10 @@ func toDTO(doc *domain.Document, cost bool, draftNo string) docDTO {
 
 func writeErr(c *gin.Context, err error) {
 	var dup *domain.Duplicate
+	var tax *domain.TaxError
 	switch {
+	case errors.As(err, &tax):
+		writeTaxErr(c, tax)
 	case errors.As(err, &dup):
 		c.JSON(http.StatusConflict, gin.H{
 			"error": dup.Code, "message": dup.Message,

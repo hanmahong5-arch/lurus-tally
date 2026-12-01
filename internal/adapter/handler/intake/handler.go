@@ -28,6 +28,7 @@ type API interface {
 	Lock(ctx context.Context, tenant, id, actor uuid.UUID) error
 	Accept(ctx context.Context, in domain.AcceptInput) (*domain.AcceptResult, error)
 	Reject(ctx context.Context, tenant, id, actor uuid.UUID, reason string) (*domain.Document, error)
+	RememberTax(ctx context.Context, tenant, id, partner uuid.UUID, tax string, replace bool) error
 }
 
 // Handler serves /api/v1/intake.
@@ -46,6 +47,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.POST("/intake/:id/lock", h.Lock)
 	rg.POST("/intake/:id/accept", h.Accept)
 	rg.POST("/intake/:id/reject", h.Reject)
+	rg.POST("/intake/:id/tax", h.RememberTax)
 }
 
 func (h *Handler) ready(c *gin.Context) bool {

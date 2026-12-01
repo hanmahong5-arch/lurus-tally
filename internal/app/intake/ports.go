@@ -80,4 +80,6 @@ type Repository interface {
 	OpenBills(ctx context.Context, tenant, partner uuid.UUID, direction string) ([]domain.OpenBill, error)
 	ApprovedLinks(ctx context.Context, tenant, partner uuid.UUID, ids []uuid.UUID, amount decimal.Decimal) ([]BillLink, error)
 	MatchReceipts(ctx context.Context, tenant uuid.UUID, partner *uuid.UUID, total decimal.Decimal) ([]domain.Match, error)
+	PartnerTax(ctx context.Context, tenant, id uuid.UUID, tax string) (domain.TaxHold, error)
+	SetPartnerTax(ctx context.Context, tenant, id uuid.UUID, tax string) error
 }

@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
-import { acceptIntake, getIntake, intakeFile, listIntake, lockIntake, rejectIntake, type IntakeDoc } from "@/lib/api/intake"
-import { extractApiError } from "@/lib/api/errors"
+import { acceptIntake, getIntake, intakeFile, listIntake, lockIntake, rejectIntake, rememberIntakeTax, type IntakeDoc } from "@/lib/api/intake"
+import { ApiError, extractApiError } from "@/lib/api/errors"
 import { intakeDuplicateHref } from "@/lib/intake/queue"
 import { emptyReview, formFromDoc, reviewReady, ReviewFields, type ReviewForm } from "./review-fields"
 
@@ -20,6 +20,8 @@ export function ReviewDesk({ focusId, reloadKey = 0, onDone }: { focusId?: strin
   const [turn, setTurn] = useState(0)
   const [zoom, setZoom] = useState(1)
   const [note, setNote] = useState("")
+  const [taxNote, setTaxNote] = useState("")
+  const [taxClash, setTaxClash] = useState(false)
   const [lockNote, setLockNote] = useState("")
 
   const load = useCallback(async () => {
@@ -71,6 +73,8 @@ export function ReviewDesk({ focusId, reloadKey = 0, onDone }: { focusId?: strin
     lockIntake(doc.id).then(() => { if (!stop) setLockNote("") }).catch((err) => { if (!stop) setLockNote(extractApiError(err).message) })
     return () => { stop = true }
   }, [doc?.id, doc?.status])
+
+  useEffect(() => { setTaxNote(""); setTaxClash(false) }, [doc?.id, form.partnerId, form.sellerTax])
 
   useEffect(() => {
     if (!doc || form.forId !== doc.id || doc.status === "accepted" || doc.status === "rejected") {
@@ -135,6 +139,19 @@ export function ReviewDesk({ focusId, reloadKey = 0, onDone }: { focusId?: strin
     }
   }
 
+  const remember = async (replace: boolean) => {
+    if (!doc || !form.partnerId) return
+    try {
+      await rememberIntakeTax(doc.id, form.partnerId, form.sellerTax, replace)
+      setTaxClash(false)
+      setTaxNote("已记下。下一张同一税号的进项票会自动选出这家供应商。")
+    } catch (err) {
+      const shown = extractApiError(err)
+      setTaxNote(shown.message)
+      setTaxClash(shown.code === "tax_different" || (err instanceof ApiError && err.code === "tax_different"))
+    }
+  }
+
   const reject = async () => {
     if (!doc) return
     const reason = window.prompt("退回原因")
@@ -176,7 +193,7 @@ export function ReviewDesk({ focusId, reloadKey = 0, onDone }: { focusId?: strin
             )}
             {src && <a className="mt-2 inline-block text-sm underline" href={src} target="_blank" rel="noreferrer">新窗口打开原件</a>}
           </div>
-          {!closed && <ReviewFields doc={doc} form={form} bills={bills} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} />}
+          {!closed && <ReviewFields doc={doc} form={form} bills={bills} taxNote={taxNote} taxClash={taxClash} onRememberTax={(replace) => { void remember(replace) }} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} />}
         </div>
       )}
       <div className="mt-4 flex gap-2">

@@ -22,6 +22,8 @@ type mem struct {
 	bills       []domain.OpenBill
 	seenPartner uuid.UUID
 	seenDir     string
+	hold        domain.TaxHold
+	saved       string
 }
 
 func newMem() *mem {

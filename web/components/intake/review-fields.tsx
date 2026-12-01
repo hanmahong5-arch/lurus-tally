@@ -22,6 +22,7 @@ export interface ReviewForm {
   total: string
   partnerId: string
   partnerName: string
+  sellerTax: string
   links: string[]
   matchId: string
   draft: boolean
@@ -31,7 +32,7 @@ export interface ReviewForm {
 
 export const emptyReview: ReviewForm = {
   direction: "in", invoiceNo: "", invoiceCode: "", invoiceType: "", issueDate: "",
-  excl: "", tax: "", total: "", partnerId: "", partnerName: "", links: [], matchId: "", draft: false, prices: {}, forId: "",
+  excl: "", tax: "", total: "", partnerId: "", partnerName: "", sellerTax: "", links: [], matchId: "", draft: false, prices: {}, forId: "",
 }
 
 export function formFromDoc(doc: IntakeDoc): ReviewForm {
@@ -47,6 +48,7 @@ export function formFromDoc(doc: IntakeDoc): ReviewForm {
     total: p.total_amount || "",
     partnerId: p.partner_id || "",
     partnerName: p.partner_name || "",
+    sellerTax: p.seller_tax_no || "",
     links: [],
     matchId: p.matches?.[0]?.bill_id || "",
     draft: false,
@@ -72,11 +74,14 @@ export function reviewReady(form: ReviewForm, source: string, locked: boolean): 
 
 type Bill = NonNullable<IntakeDoc["open_bills"]>[number]
 
-export function ReviewFields({ doc, form, bills, onChange }: {
+export function ReviewFields({ doc, form, bills, onChange, taxNote, taxClash, onRememberTax }: {
   doc: IntakeDoc
   form: ReviewForm
   bills: Bill[]
   onChange: (patch: Partial<ReviewForm>) => void
+  taxNote?: string
+  taxClash?: boolean
+  onRememberTax?: (replace: boolean) => void
 }) {
   const receipt = doc.source === "receipt"
   const reconciled = moneyReconciles(form.excl, form.tax, form.total)
@@ -101,7 +106,6 @@ export function ReviewFields({ doc, form, bills, onChange }: {
     <div className="space-y-2 text-sm">
       {(doc.parsed.hints ?? []).map((h) => <p key={h}>{h}</p>)}
       {doc.parsed.seller_name && <p>销方：{doc.parsed.seller_name}</p>}
-      {doc.parsed.seller_tax_no && <p>税号：{doc.parsed.seller_tax_no}</p>}
       {doc.parsed.transcript && <p>语音：{doc.parsed.transcript}</p>}
       {!receipt && !reconciled && <p>金额待填。不含税、税额、价税合计对不齐时不能入账。</p>}
       {reconciled && !ready && !receipt && <p>请补全发票号码、发票类型、往来单位和开票日期。</p>}
@@ -144,6 +148,14 @@ export function ReviewFields({ doc, form, bills, onChange }: {
           onSelect={(p) => onChange({ partnerId: p.id, partnerName: p.name, links: [] })}
           onClear={() => onChange({ partnerId: "", partnerName: "", links: [] })}
         />
+        {form.direction === "in" && <Field label="销方税号" value={form.sellerTax} onChange={(sellerTax) => onChange({ sellerTax })} />}
+        {form.direction === "in" && form.partnerId && form.sellerTax.trim() && onRememberTax && (
+          <div className="mt-1">
+            <button type="button" className="underline" onClick={() => onRememberTax(false)}>记下这个税号，下次自动认出</button>
+            {taxClash && <button type="button" className="ml-3 underline" onClick={() => onRememberTax(true)}>换成这张票上的税号</button>}
+            {taxNote && <p>{taxNote}</p>}
+          </div>
+        )}
       </div>
       {bills.length > 0 && <button type="button" className="underline" onClick={() => onChange({ links: suggestBillIds(form.total, bills) })}>按未开票金额凑这张票</button>}
       {bills.map((b) => (

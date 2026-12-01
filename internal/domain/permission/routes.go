@@ -52,6 +52,7 @@ var RoutePerm = map[string]Perm{
 	"POST /api/v1/intake/:id/lock":        IntakeAccept,
 	"POST /api/v1/intake/:id/accept":      IntakeAccept,
 	"POST /api/v1/intake/:id/reject":      IntakeAccept,
+	"POST /api/v1/intake/:id/tax":         IntakeAccept,
 	// Products, units, stock.
 	"POST /api/v1/products":             ProductWrite,
 	"PUT /api/v1/products/:id":          ProductWrite,

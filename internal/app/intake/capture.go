@@ -177,10 +177,11 @@ func errOr(err error, hit *Hit) error {
 }
 
 func (s *Service) suggest(ctx context.Context, tenant uuid.UUID, p *domain.Parsed) error {
-	if p.SellerTaxNo == "" {
+	tax := domain.NormalizeTaxNo(p.SellerTaxNo)
+	if tax == "" {
 		return nil
 	}
-	id, name, err := s.Repo.SuggestPartner(ctx, tenant, p.SellerTaxNo)
+	id, name, err := s.Repo.SuggestPartner(ctx, tenant, tax)
 	if err != nil || id == uuid.Nil {
 		return err
 	}

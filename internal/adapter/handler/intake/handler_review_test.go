@@ -19,12 +19,16 @@ import (
 )
 
 type reviewAPI struct {
-	doc       *domain.Document
-	acceptErr error
-	partner   *uuid.UUID
-	direction string
-	choose    bool
-	gets      int
+	doc         *domain.Document
+	acceptErr   error
+	rememberErr error
+	remembered  uuid.UUID
+	tax         string
+	replace     bool
+	partner     *uuid.UUID
+	direction   string
+	choose      bool
+	gets        int
 }
 
 func (reviewAPI) Capture(context.Context, domain.CaptureInput) (*domain.Document, error) {
@@ -51,6 +55,10 @@ func (a reviewAPI) Accept(context.Context, domain.AcceptInput) (*domain.AcceptRe
 }
 func (reviewAPI) Reject(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string) (*domain.Document, error) {
 	return nil, nil
+}
+func (a *reviewAPI) RememberTax(_ context.Context, _, _, partner uuid.UUID, tax string, replace bool) error {
+	a.remembered, a.tax, a.replace = partner, tax, replace
+	return a.rememberErr
 }
 
 func reviewEngine(role team.Role, api API) *gin.Engine {
@@ -133,5 +141,33 @@ func TestAccept_MoneyAndDuplicateBodies(t *testing.T) {
 	body := w.Body.String()
 	if w.Code != http.StatusConflict || !strings.Contains(body, existing.String()) || !strings.Contains(body, `"existing_kind":"invoice"`) || !strings.Contains(body, `"invoice_no":"24317000000012345678"`) {
 		t.Fatalf("%d %s", w.Code, body)
+	}
+}
+
+func TestRememberTax_FinanceWritesAndClerkCannot(t *testing.T) {
+	api := &reviewAPI{}
+	e := reviewEngine(team.RoleFinance, api)
+	partner := uuid.New()
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/intake/"+uuid.NewString()+"/tax", strings.NewReader(`{"partner_id":"`+partner.String()+`","tax_no":"9131 0000aaa","replace":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	e.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || api.remembered != partner || api.tax != "9131 0000aaa" || !api.replace {
+		t.Fatalf("%d remembered=%s replace=%v %s", w.Code, api.remembered, api.replace, w.Body.String())
+	}
+	api.rememberErr = domain.TaxFail(domain.ErrConflict, "tax_different", "这家供应商已经记了另一个税号")
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/intake/"+uuid.NewString()+"/tax", strings.NewReader(`{"partner_id":"`+partner.String()+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	e.ServeHTTP(w, req)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "tax_different") {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	clerk := httptest.NewRecorder()
+	creq := httptest.NewRequest(http.MethodPost, "/api/v1/intake/"+uuid.NewString()+"/tax", strings.NewReader(`{"partner_id":"`+partner.String()+`"}`))
+	creq.Header.Set("Content-Type", "application/json")
+	reviewEngine(team.RoleClerk, api).ServeHTTP(clerk, creq)
+	if clerk.Code != http.StatusForbidden {
+		t.Fatalf("clerk %d %s", clerk.Code, clerk.Body.String())
 	}
 }

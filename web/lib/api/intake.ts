@@ -95,6 +95,14 @@ export async function intakeFile(id: string, signal?: AbortSignal): Promise<{ bl
   return { blob: await res.blob(), type: res.headers.get("content-type") || "" }
 }
 
+export function rememberIntakeTax(id: string, partnerId: string, taxNo: string, replace: boolean) {
+  return apiFetch<{ ok: boolean }>(`/intake/${id}/tax`, {
+    method: "POST",
+    body: JSON.stringify({ partner_id: partnerId, tax_no: taxNo, replace }),
+    silent: true,
+  })
+}
+
 export function rejectIntake(id: string, reason: string) {
   return apiFetch<IntakeDoc>(`/intake/${id}/reject`, {
     method: "POST",
