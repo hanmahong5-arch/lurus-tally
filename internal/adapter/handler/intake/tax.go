@@ -34,7 +34,7 @@ func (h *Handler) RememberTax(c *gin.Context) {
 		httperr.Write(c, httperr.BadRequest("validation_error", "请选择供应商", ""))
 		return
 	}
-	if err := h.api.RememberTax(c.Request.Context(), middleware.GetTenantID(c), id, partner, body.TaxNo, body.Replace); err != nil {
+	if _, err := h.api.RememberTax(c.Request.Context(), middleware.GetTenantID(c), id, partner, body.TaxNo, body.Replace); err != nil {
 		writeErr(c, err)
 		return
 	}

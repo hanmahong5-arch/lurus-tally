@@ -24,6 +24,7 @@ type mem struct {
 	seenDir     string
 	hold        domain.TaxHold
 	saved       string
+	saveErr     error
 }
 
 func newMem() *mem {

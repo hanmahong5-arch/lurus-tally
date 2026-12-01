@@ -21,6 +21,8 @@ import (
 type reviewAPI struct {
 	doc         *domain.Document
 	acceptErr   error
+	acceptIn    domain.AcceptInput
+	acceptRes   *domain.AcceptResult
 	rememberErr error
 	remembered  uuid.UUID
 	tax         string
@@ -50,15 +52,22 @@ func (reviewAPI) OpenFile(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID) (io
 	return nil, "", domain.ErrNotFound
 }
 func (reviewAPI) Lock(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error { return nil }
-func (a reviewAPI) Accept(context.Context, domain.AcceptInput) (*domain.AcceptResult, error) {
-	return nil, a.acceptErr
+func (a *reviewAPI) Accept(_ context.Context, in domain.AcceptInput) (*domain.AcceptResult, error) {
+	a.acceptIn = in
+	if a.acceptErr != nil {
+		return nil, a.acceptErr
+	}
+	if a.acceptRes != nil {
+		return a.acceptRes, nil
+	}
+	return &domain.AcceptResult{Document: a.doc}, nil
 }
 func (reviewAPI) Reject(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string) (*domain.Document, error) {
 	return nil, nil
 }
-func (a *reviewAPI) RememberTax(_ context.Context, _, _, partner uuid.UUID, tax string, replace bool) error {
+func (a *reviewAPI) RememberTax(_ context.Context, _, _, partner uuid.UUID, tax string, replace bool) (string, error) {
 	a.remembered, a.tax, a.replace = partner, tax, replace
-	return a.rememberErr
+	return "", a.rememberErr
 }
 
 func reviewEngine(role team.Role, api API) *gin.Engine {
@@ -169,5 +178,29 @@ func TestRememberTax_FinanceWritesAndClerkCannot(t *testing.T) {
 	reviewEngine(team.RoleClerk, api).ServeHTTP(clerk, creq)
 	if clerk.Code != http.StatusForbidden {
 		t.Fatalf("clerk %d %s", clerk.Code, clerk.Body.String())
+	}
+}
+
+func TestAccept_TaxNoAndTaxCode(t *testing.T) {
+	doc := moneyDoc()
+	api := &reviewAPI{doc: doc, acceptRes: &domain.AcceptResult{
+		Document: doc, Warning: "已记下税号，下次同一税号会选出这家供应商", TaxCode: "saved",
+	}}
+	e := reviewEngine(team.RoleFinance, api)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/intake/"+doc.ID.String()+"/accept", strings.NewReader(`{"direction":"in","tax_no":"9131 0000aaa"}`))
+	req.Header.Set("Content-Type", "application/json")
+	e.ServeHTTP(w, req)
+	body := w.Body.String()
+	if w.Code != http.StatusOK || api.acceptIn.SellerTax != "9131 0000aaa" || !strings.Contains(body, `"tax_code":"saved"`) {
+		t.Fatalf("%d seller=%q %s", w.Code, api.acceptIn.SellerTax, body)
+	}
+	api.acceptRes.TaxCode = ""
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/intake/"+doc.ID.String()+"/accept", strings.NewReader(`{"tax_no":""}`))
+	req.Header.Set("Content-Type", "application/json")
+	e.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "tax_code") {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 }

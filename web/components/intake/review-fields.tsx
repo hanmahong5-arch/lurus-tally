@@ -74,14 +74,11 @@ export function reviewReady(form: ReviewForm, source: string, locked: boolean): 
 
 type Bill = NonNullable<IntakeDoc["open_bills"]>[number]
 
-export function ReviewFields({ doc, form, bills, onChange, taxNote, taxClash, onRememberTax }: {
+export function ReviewFields({ doc, form, bills, onChange }: {
   doc: IntakeDoc
   form: ReviewForm
   bills: Bill[]
   onChange: (patch: Partial<ReviewForm>) => void
-  taxNote?: string
-  taxClash?: boolean
-  onRememberTax?: (replace: boolean) => void
 }) {
   const receipt = doc.source === "receipt"
   const reconciled = moneyReconciles(form.excl, form.tax, form.total)
@@ -149,13 +146,6 @@ export function ReviewFields({ doc, form, bills, onChange, taxNote, taxClash, on
           onClear={() => onChange({ partnerId: "", partnerName: "", links: [] })}
         />
         {form.direction === "in" && <Field label="销方税号" value={form.sellerTax} onChange={(sellerTax) => onChange({ sellerTax })} />}
-        {form.direction === "in" && form.partnerId && form.sellerTax.trim() && onRememberTax && (
-          <div className="mt-1">
-            <button type="button" className="underline" onClick={() => onRememberTax(false)}>记下这个税号，下次自动认出</button>
-            {taxClash && <button type="button" className="ml-3 underline" onClick={() => onRememberTax(true)}>换成这张票上的税号</button>}
-            {taxNote && <p>{taxNote}</p>}
-          </div>
-        )}
       </div>
       {bills.length > 0 && <button type="button" className="underline" onClick={() => onChange({ links: suggestBillIds(form.total, bills) })}>按未开票金额凑这张票</button>}
       {bills.map((b) => (

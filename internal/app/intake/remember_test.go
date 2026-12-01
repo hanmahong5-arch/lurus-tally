@@ -14,6 +14,9 @@ func (m *mem) PartnerTax(context.Context, uuid.UUID, uuid.UUID, string) (domain.
 }
 
 func (m *mem) SetPartnerTax(_ context.Context, _, _ uuid.UUID, tax string) error {
+	if m.saveErr != nil {
+		return m.saveErr
+	}
 	m.saved = tax
 	return nil
 }
@@ -25,15 +28,22 @@ func TestRememberTax_WritesCanonicalSellerTax(t *testing.T) {
 	store.hold = domain.TaxHold{Found: true, Supplier: true}
 	svc := &Service{Repo: store}
 	partner := uuid.New()
-	if err := svc.RememberTax(context.Background(), uuid.New(), id, partner, "9131 0000aaa", false); err != nil {
-		t.Fatal(err)
+	code, err := svc.RememberTax(context.Background(), uuid.New(), id, partner, "9131 0000aaa", false)
+	if err != nil || code != "saved" {
+		t.Fatalf("code=%q err=%v", code, err)
 	}
 	if store.saved != "91310000AAA" {
 		t.Fatalf("saved %q", store.saved)
 	}
 	store.saved = ""
+	store.hold.Existing = "91310000AAA"
+	code, err = svc.RememberTax(context.Background(), uuid.New(), id, partner, "91310000aaa", false)
+	if err != nil || code != "" || store.saved != "" {
+		t.Fatalf("same code=%q saved=%q err=%v", code, store.saved, err)
+	}
 	store.docs[id].Direction = domain.DirectionOut
-	if err := svc.RememberTax(context.Background(), uuid.New(), id, partner, "91310000AAA", false); err == nil || store.saved != "" {
-		t.Fatalf("outgoing wrote %q err %v", store.saved, err)
+	code, err = svc.RememberTax(context.Background(), uuid.New(), id, partner, "91310000AAA", false)
+	if err == nil || code != "tax_not_incoming" || store.saved != "" {
+		t.Fatalf("outgoing code=%q saved=%q err=%v", code, store.saved, err)
 	}
 }

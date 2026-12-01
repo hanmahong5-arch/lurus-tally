@@ -97,6 +97,7 @@ type AcceptInput struct {
 	CreateDraft bool
 	Lines       []DraftLine
 	MatchBillID *uuid.UUID
+	SellerTax   string
 }
 
 // AcceptResult is the inbox row after confirm, plus the draft number when one was written.
@@ -104,4 +105,5 @@ type AcceptResult struct {
 	Document    *Document
 	DraftBillNo string
 	Warning     string
+	TaxCode     string
 }

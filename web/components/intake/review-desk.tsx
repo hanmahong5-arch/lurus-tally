@@ -3,9 +3,11 @@
 import { useCallback, useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { acceptIntake, getIntake, intakeFile, listIntake, lockIntake, rejectIntake, rememberIntakeTax, type IntakeDoc } from "@/lib/api/intake"
-import { ApiError, extractApiError } from "@/lib/api/errors"
+import { extractApiError } from "@/lib/api/errors"
 import { intakeDuplicateHref } from "@/lib/intake/queue"
 import { emptyReview, formFromDoc, reviewReady, ReviewFields, type ReviewForm } from "./review-fields"
+
+type TaxFix = { id: string; partnerId: string; tax: string; partnerName: string }
 
 /** Desktop review: the original on the left, the fields on the right. Confirm never approves stock or records a payment. */
 export function ReviewDesk({ focusId, reloadKey = 0, onDone }: { focusId?: string; reloadKey?: number; onDone?: () => void }) {
@@ -20,8 +22,7 @@ export function ReviewDesk({ focusId, reloadKey = 0, onDone }: { focusId?: strin
   const [turn, setTurn] = useState(0)
   const [zoom, setZoom] = useState(1)
   const [note, setNote] = useState("")
-  const [taxNote, setTaxNote] = useState("")
-  const [taxClash, setTaxClash] = useState(false)
+  const [taxFix, setTaxFix] = useState<TaxFix | null>(null)
   const [lockNote, setLockNote] = useState("")
 
   const load = useCallback(async () => {
@@ -73,8 +74,6 @@ export function ReviewDesk({ focusId, reloadKey = 0, onDone }: { focusId?: strin
     lockIntake(doc.id).then(() => { if (!stop) setLockNote("") }).catch((err) => { if (!stop) setLockNote(extractApiError(err).message) })
     return () => { stop = true }
   }, [doc?.id, doc?.status])
-
-  useEffect(() => { setTaxNote(""); setTaxClash(false) }, [doc?.id, form.partnerId, form.sellerTax])
 
   useEffect(() => {
     if (!doc || form.forId !== doc.id || doc.status === "accepted" || doc.status === "rejected") {
@@ -129,7 +128,11 @@ export function ReviewDesk({ focusId, reloadKey = 0, onDone }: { focusId?: strin
         create_draft: form.draft && doc.source !== "receipt" && lines.length > 0,
         match_bill_id: form.matchId || undefined,
         lines,
+        tax_no: form.sellerTax,
       }, crypto.randomUUID())
+      setTaxFix(res.tax_code === "tax_different" ? {
+        id: doc.id, partnerId: form.partnerId, tax: form.sellerTax, partnerName: form.partnerName,
+      } : null)
       setNote(res.warning || (res.draft_bill_no ? `已登记发票，采购草稿 ${res.draft_bill_no}` : "已登记发票，库存仍要走审核"))
       onDone?.()
       setIdx(0)
@@ -139,16 +142,14 @@ export function ReviewDesk({ focusId, reloadKey = 0, onDone }: { focusId?: strin
     }
   }
 
-  const remember = async (replace: boolean) => {
-    if (!doc || !form.partnerId) return
+  const replaceTax = async () => {
+    if (!taxFix) return
     try {
-      await rememberIntakeTax(doc.id, form.partnerId, form.sellerTax, replace)
-      setTaxClash(false)
-      setTaxNote("已记下。下一张同一税号的进项票会自动选出这家供应商。")
+      await rememberIntakeTax(taxFix.id, taxFix.partnerId, taxFix.tax, true)
+      setTaxFix(null)
+      setNote("已改成这张票上的税号")
     } catch (err) {
-      const shown = extractApiError(err)
-      setTaxNote(shown.message)
-      setTaxClash(shown.code === "tax_different" || (err instanceof ApiError && err.code === "tax_different"))
+      setNote(extractApiError(err).message)
     }
   }
 
@@ -193,7 +194,7 @@ export function ReviewDesk({ focusId, reloadKey = 0, onDone }: { focusId?: strin
             )}
             {src && <a className="mt-2 inline-block text-sm underline" href={src} target="_blank" rel="noreferrer">新窗口打开原件</a>}
           </div>
-          {!closed && <ReviewFields doc={doc} form={form} bills={bills} taxNote={taxNote} taxClash={taxClash} onRememberTax={(replace) => { void remember(replace) }} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} />}
+          {!closed && <ReviewFields doc={doc} form={form} bills={bills} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} />}
         </div>
       )}
       <div className="mt-4 flex gap-2">
@@ -201,6 +202,7 @@ export function ReviewDesk({ focusId, reloadKey = 0, onDone }: { focusId?: strin
         <Button type="button" variant="outline" disabled={!doc || closed || !!lockNote} onClick={() => { void reject() }}>不是这张</Button>
       </div>
       {note && <p className="mt-3 text-sm">{note}</p>}
+      {taxFix && <button type="button" className="mt-2 block text-sm underline" onClick={() => { void replaceTax() }}>{`把「${taxFix.partnerName}」的税号改成这张票上的`}</button>}
     </div>
   )
 }

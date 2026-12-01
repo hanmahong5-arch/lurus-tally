@@ -33,7 +33,11 @@ func (s *Service) Accept(ctx context.Context, in AcceptInput) (*AcceptResult, er
 	}
 	receiptOnly := doc.Source == domain.SourceReceipt && !domain.MoneyReconciles(in.Excl, in.Tax, in.Total)
 	if receiptOnly {
-		return s.acceptReceipt(ctx, doc, in)
+		res, err := s.acceptReceipt(ctx, doc, in)
+		if err != nil {
+			return nil, err
+		}
+		return s.noteSellerTax(ctx, in, res)
 	}
 	if !domain.MoneyReconciles(in.Excl, in.Tax, in.Total) {
 		return nil, fmt.Errorf("%w: 不含税金额、税额、价税合计对不齐，请改到三者相符", ErrMoney)
@@ -58,7 +62,7 @@ func (s *Service) Accept(ctx context.Context, in AcceptInput) (*AcceptResult, er
 		if err := s.Repo.MarkAccepted(ctx, doc); err != nil {
 			return nil, err
 		}
-		return &AcceptResult{Document: doc, Warning: "这张发票已经登记过，收件已核对"}, nil
+		return s.noteSellerTax(ctx, in, &AcceptResult{Document: doc, Warning: "这张发票已经登记过，收件已核对"})
 	}
 	links, err := s.Repo.ApprovedLinks(ctx, in.TenantID, in.PartnerID, in.LinkBillIDs, in.Total)
 	if err != nil {
@@ -90,7 +94,28 @@ func (s *Service) Accept(ctx context.Context, in AcceptInput) (*AcceptResult, er
 	if err := s.Repo.MarkAccepted(ctx, doc); err != nil {
 		return nil, err
 	}
-	return &AcceptResult{Document: doc, DraftBillNo: billNo, Warning: warning}, nil
+	return s.noteSellerTax(ctx, in, &AcceptResult{Document: doc, DraftBillNo: billNo, Warning: warning})
+}
+
+func (s *Service) noteSellerTax(ctx context.Context, in AcceptInput, res *AcceptResult) (*AcceptResult, error) {
+	if in.Direction != domain.DirectionIn || in.PartnerID == uuid.Nil {
+		return res, nil
+	}
+	code, _ := s.RememberTax(ctx, in.TenantID, in.ID, in.PartnerID, in.SellerTax, false)
+	var sentence string
+	switch code {
+	case "saved":
+		sentence = "已记下税号，下次同一税号会选出这家供应商"
+	case "tax_different":
+		sentence = "这家供应商已有另一个税号，没有改"
+	case "tax_taken":
+		sentence = "这个税号已记在别的往来单位上，没有改"
+	default:
+		return res, nil
+	}
+	res.TaxCode = code
+	res.Warning = joinWarning(sentence, res.Warning)
+	return res, nil
 }
 
 func (s *Service) acceptReceipt(ctx context.Context, doc *domain.Document, in AcceptInput) (*AcceptResult, error) {

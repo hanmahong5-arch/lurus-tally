@@ -10,11 +10,11 @@ import (
 )
 
 // RememberTax writes a seller tax number onto the chosen supplier.
-// raw is what the reviewer typed; an empty raw falls back to the captured number.
-func (s *Service) RememberTax(ctx context.Context, tenant, docID, partner uuid.UUID, raw string, replace bool) error {
+// An empty raw falls back to the captured number. The code is saved when a number is stored, empty when that number is already canonical, or the refusal code.
+func (s *Service) RememberTax(ctx context.Context, tenant, docID, partner uuid.UUID, raw string, replace bool) (string, error) {
 	doc, err := s.Repo.Get(ctx, tenant, docID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	tax := domain.NormalizeTaxNo(raw)
 	if tax == "" {
@@ -22,17 +22,25 @@ func (s *Service) RememberTax(ctx context.Context, tenant, docID, partner uuid.U
 	}
 	hold, err := s.Repo.PartnerTax(ctx, tenant, partner, tax)
 	if err != nil {
-		return err
+		return "", err
 	}
 	next, write, err := domain.RememberTax(doc.Direction, tax, hold, replace)
-	if err != nil || !write {
-		return err
+	if err != nil {
+		var taxErr *domain.TaxError
+		if errors.As(err, &taxErr) {
+			return taxErr.Code, err
+		}
+		return "", err
+	}
+	if !write {
+		return "", nil
 	}
 	if err := s.Repo.SetPartnerTax(ctx, tenant, partner, next); err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
-			return domain.TaxFail(domain.ErrNotFound, "tax_partner_missing", "找不到这家供应商")
+			fail := domain.TaxFail(domain.ErrNotFound, "tax_partner_missing", "找不到这家供应商")
+			return fail.Code, fail
 		}
-		return err
+		return "", err
 	}
-	return nil
+	return "saved", nil
 }

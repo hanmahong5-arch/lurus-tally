@@ -41,6 +41,7 @@ type acceptBody struct {
 	AmountExclTax string   `json:"amount_excl_tax"`
 	TaxAmount     string   `json:"tax_amount"`
 	TotalAmount   string   `json:"total_amount"`
+	TaxNo         string   `json:"tax_no"`
 	LinkBillIDs   []string `json:"link_bill_ids"`
 	CreateDraft   bool     `json:"create_draft"`
 	MatchBillID   string   `json:"match_bill_id"`
@@ -74,11 +75,15 @@ func (h *Handler) Accept(c *gin.Context) {
 		writeErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
+	out := gin.H{
 		"document":      toDTO(res.Document, middleware.HasPerm(c, permission.CostView), res.DraftBillNo),
 		"draft_bill_no": res.DraftBillNo,
 		"warning":       res.Warning,
-	})
+	}
+	if res.TaxCode != "" {
+		out["tax_code"] = res.TaxCode
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 func (h *Handler) Reject(c *gin.Context) {
@@ -105,7 +110,7 @@ func (b acceptBody) toInput(tenant, actor, id uuid.UUID) (domain.AcceptInput, er
 	in := domain.AcceptInput{
 		TenantID: tenant, Actor: actor, ID: id, Direction: b.Direction,
 		InvoiceNo: strings.TrimSpace(b.InvoiceNo), InvoiceCode: strings.TrimSpace(b.InvoiceCode),
-		InvoiceType: strings.TrimSpace(b.InvoiceType), CreateDraft: b.CreateDraft,
+		InvoiceType: strings.TrimSpace(b.InvoiceType), CreateDraft: b.CreateDraft, SellerTax: b.TaxNo,
 	}
 	if b.PartnerID != "" {
 		pid, err := uuid.Parse(b.PartnerID)

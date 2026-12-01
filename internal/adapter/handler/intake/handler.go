@@ -28,7 +28,7 @@ type API interface {
 	Lock(ctx context.Context, tenant, id, actor uuid.UUID) error
 	Accept(ctx context.Context, in domain.AcceptInput) (*domain.AcceptResult, error)
 	Reject(ctx context.Context, tenant, id, actor uuid.UUID, reason string) (*domain.Document, error)
-	RememberTax(ctx context.Context, tenant, id, partner uuid.UUID, tax string, replace bool) error
+	RememberTax(ctx context.Context, tenant, id, partner uuid.UUID, tax string, replace bool) (string, error)
 }
 
 // Handler serves /api/v1/intake.

@@ -82,7 +82,7 @@ export function lockIntake(id: string) {
 }
 
 export function acceptIntake(id: string, body: unknown, idempotencyKey: string) {
-  return apiFetch<{ document: IntakeDoc; warning?: string; draft_bill_no?: string }>(`/intake/${id}/accept`, {
+  return apiFetch<{ document: IntakeDoc; warning?: string; draft_bill_no?: string; tax_code?: string }>(`/intake/${id}/accept`, {
     method: "POST",
     body: JSON.stringify(body),
     idempotencyKey,
