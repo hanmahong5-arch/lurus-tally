@@ -144,14 +144,15 @@ export async function getPosSummary(
   tenantId?: string,
   signal?: AbortSignal,
   mine?: boolean,
-  cashier?: string
+  cashier?: string,
+  silent = false
 ): Promise<PosSummary> {
   const params = new URLSearchParams()
   if (date) params.set("date", date)
   if (mine) params.set("mine", "1")
   if (cashier) params.set("cashier", cashier)
   const qs = params.size > 0 ? `?${params.toString()}` : ""
-  return apiFetch<PosSummary>("/sale-bills/pos-summary" + qs, { tenantId, signal })
+  return apiFetch<PosSummary>("/sale-bills/pos-summary" + qs, { tenantId, signal, silent })
 }
 
 /**
@@ -161,10 +162,11 @@ export async function getPosSummary(
 export async function listTodaySaleBills(
   tenantId?: string,
   signal?: AbortSignal,
-  mine?: boolean
+  mine?: boolean,
+  silent = false
 ): Promise<SaleBillSummary[]> {
   const today = beijingToday()
   const qs = `?date_from=${today}&date_to=${today}&status=2&size=200${mine ? "&mine=1" : ""}`
-  const data = await apiFetch<{ items?: SaleBillSummary[] }>("/sale-bills" + qs, { tenantId, signal })
+  const data = await apiFetch<{ items?: SaleBillSummary[] }>("/sale-bills" + qs, { tenantId, signal, silent })
   return data.items ?? []
 }

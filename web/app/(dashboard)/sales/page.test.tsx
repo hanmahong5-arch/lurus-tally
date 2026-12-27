@@ -58,6 +58,21 @@ describe("SalesPage", () => {
     vi.mocked(saleApi.listSaleBills).mockReset()
   })
 
+  it("refreshes the current view after a second device writes, preserving the last result on a network error", async () => {
+    const list = vi.mocked(saleApi.listSaleBills)
+      .mockResolvedValueOnce({ items: [head], total: 1 })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ items: [{ ...head, partner_name: "二号门店" }], total: 1 })
+    render(<SalesPage />)
+    expect(await screen.findByText("老王花店")).toBeTruthy()
+    window.dispatchEvent(new Event("online"))
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2))
+    expect(screen.getByText("老王花店")).toBeTruthy()
+    window.dispatchEvent(new Event("focus"))
+    expect(await screen.findByText("二号门店")).toBeTruthy()
+    expect(list.mock.calls[2][0]).toMatchObject({ tenantId: "t-1", page: 1, silent: true, retry: 0 })
+  })
+
   it("shows the customer name, payment tag and the backend summary", async () => {
     vi.mocked(saleApi.listSaleBills).mockResolvedValue({
       items: [head],

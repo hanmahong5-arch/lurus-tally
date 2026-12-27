@@ -16,6 +16,7 @@
  *   - opts.silent suppresses every toast / signIn side effect
  */
 
+import { notifyWorkspaceChange } from "@/lib/workspace-refresh"
 import { normalizeRole } from "@/lib/roles"
 import { reportWebError } from "@/lib/telemetry"
 import { ApiError, NetworkError, UnauthorizedError } from "./errors"
@@ -190,6 +191,9 @@ export async function apiFetch<T>(path: string, opts: ApiOptions = {}): Promise<
     }
 
     if (res.ok) {
+      if (isWrite && /^\/(?:sale-bills|purchase-bills|pos|stock|products|customers|suppliers|warehouses|payments|invoices|returns)(?:[/?]|$)/.test(path)) {
+        notifyWorkspaceChange()
+      }
       if (res.status === 204) return undefined as unknown as T
       try {
         return (await res.json()) as T

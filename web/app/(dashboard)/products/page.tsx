@@ -1,13 +1,13 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useEffect, useState } from "react"
 import Link from "next/link"
 import { toast } from "sonner"
 import type { ColumnDef } from "@tanstack/react-table"
 import { listProducts, deleteProduct, restoreProduct, type Product } from "@/lib/api/products"
 import { extractApiError } from "@/lib/api/errors"
 import { globalUndoStack } from "@/lib/undo/undo-stack"
-import { useAbortableEffect } from "@/hooks/useAbortableEffect"
+import { useLiveRead, isAccessError } from "@/hooks/use-live-read"
 import { useTenantId } from "@/hooks/use-tenant-id"
 import { useRole } from "@/hooks/use-role"
 import { PageContainer } from "@/components/ui/page-container"
@@ -41,13 +41,17 @@ function barcodeOf(p: Product): string {
 }
 
 export default function ProductsPage() {
+  const tenantId = useTenantId()
+  return <ProductsPageInner key={tenantId} tenantId={tenantId} />
+}
+
+function ProductsPageInner({ tenantId }: { tenantId?: string }) {
   const [products, setProducts] = useState<Product[]>([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [q, setQ] = useState("")
   const [importOpen, setImportOpen] = useState(false)
-  const tenantId = useTenantId()
   // Adding, importing, editing and deleting need product.write; others only look.
   // An unknown role hides nothing (the backend decides).
   const { known, can } = useRole()
@@ -63,28 +67,31 @@ export default function ProductsPage() {
     window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash)
   }, [mayWrite])
 
-  const load = useCallback((query?: string, signal?: AbortSignal, isCancelled?: () => boolean) => {
-    setLoading(true)
-    setError(null)
-    listProducts({ q: query, tenantId, signal, retry: 2 })
+  // Keep typed text separate from the last submitted query during refresh.
+  const [search, setSearch] = useState<{ query?: string }>({})
+  const load = (query?: string) => setSearch({ query })
+  useLiveRead((signal, isCancelled, background) => {
+    if (!background) {
+      setLoading(true)
+      setError(null)
+    }
+    return listProducts({ q: search.query, tenantId, signal, retry: background ? 0 : 2, silent: background })
       .then((res) => {
-        if (isCancelled?.()) return
+        if (isCancelled()) return
+        setError(null)
         setProducts(res.items ?? [])
         setTotal(res.total)
       })
       .catch((e) => {
-        if (isCancelled?.() || signal?.aborted) return
+        if (isCancelled() || signal.aborted || (background && !isAccessError(e))) return
+        setProducts([])
+        setTotal(0)
         setError(extractApiError(e).message)
       })
       .finally(() => {
-        if (isCancelled?.()) return
-        setLoading(false)
+        if (!isCancelled()) setLoading(false)
       })
-  }, [tenantId])
-
-  useAbortableEffect((signal, isCancelled) => {
-    load(undefined, signal, isCancelled)
-  }, [load])
+  }, [tenantId, search])
 
   async function handleDelete(p: Product) {
     // Push undo entry BEFORE the delete call so the entry is never lost if delete fails.
@@ -94,13 +101,13 @@ export default function ProductsPage() {
       name: p.name,
       revert: async () => {
         await restoreProduct(p.id, tenantId)
-        load(q || undefined)
+        setSearch((current) => ({ ...current }))
       },
     })
 
     try {
       await deleteProduct(p.id, tenantId)
-      load(q || undefined)
+      setSearch((current) => ({ ...current }))
     } catch (e) {
       // Delete failed — remove the entry we just pushed so undo doesn't fire.
       globalUndoStack.pop()

@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import type { ColumnDef } from "@tanstack/react-table"
@@ -9,7 +9,7 @@ import { listProducts, type Product } from "@/lib/api/products"
 import { listWarehouses } from "@/lib/api/warehouses"
 import { extractApiError } from "@/lib/api/errors"
 import { StockAdjustDialog, type CountWarehouse } from "@/components/stock-adjust-dialog"
-import { useAbortableEffect } from "@/hooks/useAbortableEffect"
+import { isAccessError, useLiveRead } from "@/hooks/use-live-read"
 import { useTenantId } from "@/hooks/use-tenant-id"
 import { useRole } from "@/hooks/use-role"
 import { formatCNY } from "@/lib/format"
@@ -38,6 +38,11 @@ function formatDecimal(raw: string | undefined, fractionDigits = 3): string {
 }
 
 export default function StockPage() {
+  const tenantId = useTenantId()
+  return <StockWorkspace key={tenantId} tenantId={tenantId} />
+}
+
+function StockWorkspace({ tenantId }: { tenantId?: string }) {
   const router = useRouter()
   const [snapshots, setSnapshots] = useState<StockSnapshot[]>([])
   const [products, setProducts] = useState<Map<string, Product>>(new Map())
@@ -47,25 +52,40 @@ export default function StockPage() {
   const [countOpen, setCountOpen] = useState(false)
   const [warehouseFilter, setWarehouseFilter] = useState<string>("")
   const [q, setQ] = useState("")
-  const tenantId = useTenantId()
+  const [revision, setRevision] = useState(0)
+  const refresh = () => setRevision((n) => n + 1)
 
-  const load = useCallback((signal?: AbortSignal, isCancelled?: () => boolean) => {
-    setLoading(true)
-    setError(null)
+  useLiveRead((signal, isCancelled, background) => {
+    // Freeze the book quantities while a count is being entered. Opening
+    // cancels in-flight reads, closing fetches a fresh snapshot.
+    if (countOpen) return
+    if (!background) {
+      setLoading(true)
+      setError(null)
+    }
     // Products only enriches display (name / SKU / mnemonic search). Snapshot
     // failure should error; product failure should degrade silently so the
     // user still sees stock numbers (with short-id fallback).
-    Promise.allSettled([
-      listStockSnapshots({ tenantId, limit: 500, signal, retry: 2 }),
-      listProducts({ tenantId, limit: 500, signal, retry: 2 }),
-      listWarehouses({ tenantId, limit: 200, signal, retry: 2 }),
+    const options = { tenantId, signal, retry: background ? 0 : 2, silent: background }
+    return Promise.allSettled([
+      listStockSnapshots({ ...options, limit: 500 }),
+      listProducts({ ...options, limit: 500 }),
+      listWarehouses({ ...options, limit: 200 }),
     ])
       .then(([snapRes, prodRes, whRes]) => {
-        if (isCancelled?.() || signal?.aborted) return
+        if (isCancelled() || signal.aborted) return
+        if (whRes.status === "rejected" && isAccessError(whRes.reason)) setWarehouses([])
+        if (prodRes.status === "rejected" && isAccessError(prodRes.reason)) setProducts(new Map())
         if (snapRes.status === "rejected") {
+          if (isAccessError(snapRes.reason)) {
+            setSnapshots([])
+            setProducts(new Map())
+            setWarehouses([])
+          } else if (background) return
           setError(extractApiError(snapRes.reason).message)
           return
         }
+        setError(null)
         setSnapshots(snapRes.value)
         if (whRes.status === "fulfilled") {
           setWarehouses(
@@ -76,21 +96,15 @@ export default function StockPage() {
             }))
           )
         }
-        const map = new Map<string, Product>()
+        // A transient catalogue failure must not break an active text filter.
         if (prodRes.status === "fulfilled") {
-          for (const p of prodRes.value.items ?? []) map.set(p.id, p)
+          setProducts(new Map((prodRes.value.items ?? []).map((p) => [p.id, p])))
         }
-        setProducts(map)
       })
       .finally(() => {
-        if (isCancelled?.()) return
-        setLoading(false)
+        if (!background && !isCancelled()) setLoading(false)
       })
-  }, [tenantId])
-
-  useAbortableEffect((signal, isCancelled) => {
-    load(signal, isCancelled)
-  }, [load])
+  }, [tenantId, revision, countOpen])
 
   const warehouseNames = useMemo(() => new Map(warehouses.map((w) => [w.id, w.name])), [warehouses])
   const warehouseName = (id: string) => warehouseNames.get(id) ?? "未知仓库"
@@ -98,8 +112,9 @@ export default function StockPage() {
   const warehouseOptions = useMemo(() => {
     const set = new Set<string>()
     for (const s of snapshots) set.add(s.warehouse_id)
+    if (warehouseFilter) set.add(warehouseFilter)
     return Array.from(set).sort()
-  }, [snapshots])
+  }, [snapshots, warehouseFilter])
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase()
@@ -227,7 +242,7 @@ export default function StockPage() {
                 盘点
               </Button>
             )}
-            <Button variant="outline" onClick={() => load()}>
+            <Button variant="outline" onClick={refresh}>
               刷新
             </Button>
           </>
@@ -264,7 +279,7 @@ export default function StockPage() {
         products={Array.from(products.values())}
         snapshots={snapshots}
         warehouses={warehouses}
-        onDone={() => load()}
+        onDone={refresh}
       />
 
       <DataTable

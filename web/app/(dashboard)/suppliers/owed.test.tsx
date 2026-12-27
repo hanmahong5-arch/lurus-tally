@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 vi.mock("next-auth/react", () => ({
   useSession: () => ({ data: { user: { role: "owner", isOwner: true } }, status: "authenticated" }),
@@ -55,5 +55,25 @@ describe("SuppliersPage 欠供应商款 column", () => {
     await waitFor(() => expect(recv.getReceivables).toHaveBeenCalled())
     expect(screen.queryByText("无欠款")).not.toBeInTheDocument()
     expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(2)
+  })
+
+  it("cancels obsolete reads and debounces searches without reloading payables", async () => {
+    recv.getReceivables.mockResolvedValue({ items: [] })
+    render(<SuppliersPage />)
+    await screen.findByText("绿源苗圃")
+    const input = screen.getByRole("textbox")
+    vi.useFakeTimers()
+    try {
+      fireEvent.change(input, { target: { value: "abc" } })
+      expect(api.listSuppliers.mock.calls[0][0].signal.aborted).toBe(true)
+      fireEvent.change(input, { target: { value: "abcd" } })
+      await act(async () => { await vi.advanceTimersByTimeAsync(301) })
+      expect(api.listSuppliers).toHaveBeenCalledTimes(2)
+      expect(api.listSuppliers).toHaveBeenLastCalledWith(expect.objectContaining({ q: "abcd", offset: 0 }))
+      expect(recv.getReceivables).toHaveBeenCalledTimes(1)
+      expect(recv.getReceivables).toHaveBeenCalledWith("ap", expect.objectContaining({ silent: true, retry: 0 }))
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

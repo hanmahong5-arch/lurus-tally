@@ -4,6 +4,7 @@
  * for development; Story 2.1 will replace this with session-cookie auth.
  */
 import { apiFetch } from "./client"
+import { notifyWorkspaceChange } from "@/lib/workspace-refresh"
 import { ApiError, NetworkError } from "./errors"
 
 export type MeasurementStrategy =
@@ -93,17 +94,18 @@ export interface ListProductsParams {
   tenantId?: string
   signal?: AbortSignal
   retry?: number
+  silent?: boolean
 }
 
 export async function listProducts(
   params: ListProductsParams = {}
 ): Promise<ListProductsResponse> {
-  const { q, limit = 20, offset = 0, enabled, attributes_filter, tenantId, signal, retry } = params
+  const { q, limit = 20, offset = 0, enabled, attributes_filter, tenantId, signal, retry, silent } = params
   const usp = new URLSearchParams({ limit: String(limit), offset: String(offset) })
   if (q) usp.set("q", q)
   if (enabled !== undefined) usp.set("enabled", String(enabled))
   if (attributes_filter) usp.set("attributes_filter", JSON.stringify(attributes_filter))
-  return apiFetch<ListProductsResponse>(`/products?${usp.toString()}`, { tenantId, signal, retry })
+  return apiFetch<ListProductsResponse>(`/products?${usp.toString()}`, { tenantId, signal, retry, silent })
 }
 
 export async function getProduct(id: string, tenantId?: string, signal?: AbortSignal): Promise<Product> {
@@ -306,7 +308,9 @@ export async function importProducts(
     // body stays out of the ApiError: extractApiError would prefer its (English) message.
     throw new ApiError(res.status, "import_failed", message, {})
   }
-  return (await res.json()) as ProductImportResult
+  const result = (await res.json()) as ProductImportResult
+  if (!opts.dryRun && result.imported > 0) notifyWorkspaceChange()
+  return result
 }
 
 /** UTF-8 byte order mark: makes Excel open a UTF-8 CSV with the right encoding. */

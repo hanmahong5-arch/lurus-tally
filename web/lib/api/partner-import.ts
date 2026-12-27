@@ -2,6 +2,7 @@
  * Shared client for the customer / supplier bulk import endpoints
  * (POST /{kind}/import and GET /{kind}/import/template.csv).
  */
+import { notifyWorkspaceChange } from "@/lib/workspace-refresh"
 import { ApiError, NetworkError } from "./errors"
 import { readCsvAsText } from "./products"
 
@@ -81,6 +82,7 @@ export async function uploadPartnerCsv(
     throw new ApiError(res.status, "import_failed", message, {})
   }
   const data = (await res.json()) as Partial<PartnerImportResult>
+  if ((data.created ?? 0) > 0) notifyWorkspaceChange()
   const skipped = data.skipped ?? 0
   const byPhone = data.skipped_by_phone ?? 0
   return {

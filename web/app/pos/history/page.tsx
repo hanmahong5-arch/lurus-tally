@@ -7,7 +7,7 @@ import { listTodaySaleBills, getPosSummary, type SaleBillSummary, type PosSummar
 import { formatCNY } from "@/lib/format"
 import { ErrorBanner } from "@/components/ui/error-banner"
 import { extractApiError } from "@/lib/api/errors"
-import { useAbortableEffect } from "@/hooks/useAbortableEffect"
+import { isAccessError, useLiveRead } from "@/hooks/use-live-read"
 import { useTenantId } from "@/hooks/use-tenant-id"
 import { useRole } from "@/hooks/use-role"
 import { CloudPrintButton } from "@/components/print/cloud-print-button"
@@ -43,15 +43,19 @@ function formatTime(isoString: string): string {
  * the server summary so they cover every bill of the day; the table lists the latest ones.
  */
 export default function PosHistoryPage() {
+  const tenantId = useTenantId()
+  return <ShiftHistory key={tenantId} tenantId={tenantId} />
+}
+
+function ShiftHistory({ tenantId }: { tenantId?: string }) {
   const [bills, setBills] = useState<SaleBillSummary[]>([])
   const [summary, setSummary] = useState<PosSummary | null>(null)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ message: string; denied: boolean } | null>(null)
   const [onlyMine, setOnlyMine] = useState(false)
   // The cashier whose shift is open (owner / manager only), and the shop-wide roster to pick from.
   const [picked, setPicked] = useState<PosCashier | null>(null)
   const [roster, setRoster] = useState<PosCashier[]>([])
-  const tenantId = useTenantId()
   // 本机台账：接口不通时，今日结单退化为只列本机还没上传的单。
   const queue = useCheckoutQueue()
   const localUnsent = unsentCount(queue.entries)
@@ -62,27 +66,41 @@ export default function PosHistoryPage() {
   const mine = cashierOnly || onlyMine
   const pickedKey = !mine && !cashierOnly ? (picked?.key ?? null) : null
 
-  useAbortableEffect((signal, isCancelled) => {
-    setLoading(true)
-    setError(null)
-    // The bill list has no per-person filter, so a picked cashier's shift shows figures only.
-    const req = pickedKey
-      ? Promise.all([getPosSummary(undefined, tenantId, signal, false, pickedKey), Promise.resolve<SaleBillSummary[]>([])])
-      : Promise.all([getPosSummary(undefined, tenantId, signal, mine), listTodaySaleBills(tenantId, signal, mine)])
-    req
+  useLiveRead((signal, isCancelled, background) => {
+    if (!background) {
+      // Never show a prior cashier's data under a different shift heading.
+      setLoading(true)
+      setSummary(null)
+      setBills([])
+      setRoster([])
+      setError(null)
+    }
+    // Read both outcomes: a fast network error must not mask revoked access
+    // from the other request. Only publish the two halves together.
+    return Promise.allSettled([
+      getPosSummary(undefined, tenantId, signal, mine, pickedKey ?? undefined, background),
+      pickedKey ? Promise.resolve<SaleBillSummary[]>([]) : listTodaySaleBills(tenantId, signal, mine, background),
+    ])
       .then(([sum, data]) => {
-        if (isCancelled()) return
-        setSummary(sum)
-        setBills(data)
-        if (!mine && !pickedKey) setRoster(sum.cashiers ?? [])
-      })
-      .catch((e) => {
         if (isCancelled() || signal.aborted) return
-        setError(extractApiError(e).message)
+        if (sum.status === "rejected" || data.status === "rejected") {
+          const failures = [sum, data].filter((r): r is PromiseRejectedResult => r.status === "rejected")
+          const denied = failures.find((r) => isAccessError(r.reason))
+          if (denied) {
+            setSummary(null)
+            setBills([])
+            setRoster([])
+          } else if (background) return
+          setError({ message: extractApiError((denied ?? failures[0]).reason).message, denied: !!denied })
+          return
+        }
+        setError(null)
+        setSummary(sum.value)
+        setBills(data.value)
+        if (!mine && !pickedKey) setRoster(sum.value.cashiers ?? [])
       })
       .finally(() => {
-        if (isCancelled()) return
-        setLoading(false)
+        if (!background && !isCancelled()) setLoading(false)
       })
   }, [tenantId, mine, pickedKey])
 
@@ -102,7 +120,7 @@ export default function PosHistoryPage() {
             ← 返回收银台
           </Link>
           <h1 className="text-base font-semibold">
-            {cashierOnly ? "我的今日结单" : pickedKey && picked ? `${picked.name}的今日结单` : "今日结单"}
+            {cashierOnly ? "我的今日结单" : pickedKey && picked && !error?.denied ? `${picked.name}的今日结单` : "今日结单"}
           </h1>
           {pickedKey && (
             <button
@@ -220,16 +238,14 @@ export default function PosHistoryPage() {
           <div className="py-12 text-center text-sm text-muted-foreground">加载中...</div>
         )}
 
-        {error && (
-          <>
-            <ErrorBanner hint="请稍后再试">{error}</ErrorBanner>
-            <section className="mt-3" aria-label="离线视图">
-              <p className="mb-2 text-sm font-medium">离线，仅显示本机未上传的 {localUnsent} 笔</p>
-              {queue.entries.length > 0 && (
-                <PendingCheckouts inline entries={queue.entries} onRetry={queue.retry} onDiscard={queue.discard} />
-              )}
-            </section>
-          </>
+        {error && <ErrorBanner hint="请稍后再试">{error.message}</ErrorBanner>}
+        {error && !error.denied && (
+          <section className="mt-3" aria-label="离线视图">
+            <p className="mb-2 text-sm font-medium">离线，仅显示本机未上传的 {localUnsent} 笔</p>
+            {queue.entries.length > 0 && (
+              <PendingCheckouts inline entries={queue.entries} onRetry={queue.retry} onDiscard={queue.discard} />
+            )}
+          </section>
         )}
 
         {!loading && !error && noSales && (

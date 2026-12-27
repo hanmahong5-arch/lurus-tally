@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { render, screen, waitFor, act, fireEvent } from "@testing-library/react"
 import PosHistoryPage from "./page"
+import { ApiError } from "@/lib/api/errors"
 
 const mockListTodaySaleBills = vi.fn()
 const mockGetPosSummary = vi.fn()
@@ -237,8 +238,8 @@ describe("PosHistoryPage", () => {
     })
 
     await waitFor(() => expect(screen.getByText("25")).toBeInTheDocument())
-    expect(mockGetPosSummary).toHaveBeenLastCalledWith(undefined, undefined, expect.anything(), true)
-    expect(mockListTodaySaleBills).toHaveBeenLastCalledWith(undefined, expect.anything(), true)
+    expect(mockGetPosSummary).toHaveBeenLastCalledWith(undefined, undefined, expect.anything(), true, undefined, false)
+    expect(mockListTodaySaleBills).toHaveBeenLastCalledWith(undefined, expect.anything(), true, false)
     expect(screen.getByText("我的今日结单")).toBeInTheDocument()
     expect(screen.queryByText("全店")).not.toBeInTheDocument()
   })
@@ -254,9 +255,9 @@ describe("PosHistoryPage", () => {
 
     await waitFor(() => expect(screen.getByText("25")).toBeInTheDocument())
     expect(mockGetPosSummary).toHaveBeenCalledTimes(1)
-    expect(mockGetPosSummary).toHaveBeenNthCalledWith(1, undefined, undefined, expect.anything(), true)
+    expect(mockGetPosSummary).toHaveBeenNthCalledWith(1, undefined, undefined, expect.anything(), true, undefined, false)
     expect(mockListTodaySaleBills).toHaveBeenCalledTimes(1)
-    expect(mockListTodaySaleBills).toHaveBeenNthCalledWith(1, undefined, expect.anything(), true)
+    expect(mockListTodaySaleBills).toHaveBeenNthCalledWith(1, undefined, expect.anything(), true, false)
   })
 
   it("TestPosHistory_Manager_CanSwitchBetweenShopAndMine", async () => {
@@ -269,13 +270,13 @@ describe("PosHistoryPage", () => {
     })
 
     await waitFor(() => expect(screen.getByText("25")).toBeInTheDocument())
-    expect(mockGetPosSummary).toHaveBeenLastCalledWith(undefined, undefined, expect.anything(), false)
+    expect(mockGetPosSummary).toHaveBeenLastCalledWith(undefined, undefined, expect.anything(), false, undefined, false)
 
     await act(async () => {
       fireEvent.click(screen.getByText("只看我的"))
     })
-    await waitFor(() => expect(mockGetPosSummary).toHaveBeenLastCalledWith(undefined, undefined, expect.anything(), true))
-    expect(mockListTodaySaleBills).toHaveBeenLastCalledWith(undefined, expect.anything(), true)
+    await waitFor(() => expect(mockGetPosSummary).toHaveBeenLastCalledWith(undefined, undefined, expect.anything(), true, undefined, false))
+    expect(mockListTodaySaleBills).toHaveBeenLastCalledWith(undefined, expect.anything(), true, false)
   })
 
   describe("per-cashier split", () => {
@@ -304,7 +305,7 @@ describe("PosHistoryPage", () => {
       await act(async () => {
         fireEvent.click(screen.getByText("老王"))
       })
-      await waitFor(() => expect(mockGetPosSummary).toHaveBeenLastCalledWith(undefined, undefined, expect.anything(), false, KEY_A))
+      await waitFor(() => expect(mockGetPosSummary).toHaveBeenLastCalledWith(undefined, undefined, expect.anything(), false, KEY_A, false))
       expect(await screen.findByText("老王的今日结单")).toBeInTheDocument()
       expect(screen.queryByText("按收银员")).not.toBeInTheDocument()
 
@@ -344,5 +345,41 @@ describe("PosHistoryPage 离线视图", () => {
     render(<PosHistoryPage />)
     expect(await screen.findByText("离线，仅显示本机未上传的 1 笔")).toBeInTheDocument()
     expect(screen.getByText("OFF-abcd-9")).toBeInTheDocument()
+  })
+})
+
+describe("PosHistoryPage 多端同步", () => {
+  it("静默刷新成功、网络失败保留整对数据，权限收回清空且不展示本机台账", async () => {
+    mockListTodaySaleBills.mockResolvedValue(sampleBills)
+    mockGetPosSummary.mockResolvedValue(sampleSummary)
+    render(<PosHistoryPage />)
+    await screen.findByText("25")
+    vi.useFakeTimers()
+    const refresh = () => act(async () => {
+      window.dispatchEvent(new Event("focus"))
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    try {
+      mockGetPosSummary.mockResolvedValue({ ...sampleSummary, count: 26 })
+      mockListTodaySaleBills.mockRejectedValueOnce(new Error("网络异常"))
+      await refresh()
+      expect(screen.getByText("25")).toBeInTheDocument()
+      expect(screen.queryByText("26")).not.toBeInTheDocument()
+      expect(screen.queryByText("网络异常")).not.toBeInTheDocument()
+      await refresh()
+      expect(screen.getByText("26")).toBeInTheDocument()
+      expect(mockListTodaySaleBills).toHaveBeenLastCalledWith(undefined, expect.anything(), true, true)
+      mockGetPosSummary.mockRejectedValueOnce(new Error("网络异常"))
+      mockListTodaySaleBills.mockRejectedValueOnce(new ApiError(403, "forbidden", "权限已收回"))
+      await refresh()
+      expect(screen.getByText("权限已收回")).toBeInTheDocument()
+      expect(screen.queryByText("26")).not.toBeInTheDocument()
+      expect(screen.queryByText(/仅显示本机/)).not.toBeInTheDocument()
+      await refresh()
+      expect(screen.queryByText("权限已收回")).not.toBeInTheDocument()
+      expect(screen.getByText("26")).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

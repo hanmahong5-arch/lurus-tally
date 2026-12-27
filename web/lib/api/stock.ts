@@ -53,6 +53,7 @@ export interface ListSnapshotsParams {
   tenantId?: string
   signal?: AbortSignal
   retry?: number
+  silent?: boolean
 }
 
 export interface ListMovementsParams {
@@ -84,9 +85,9 @@ function buildQuery(params: Record<string, string | number | undefined>): string
 export async function listStockSnapshots(
   params: ListSnapshotsParams = {}
 ): Promise<StockSnapshot[]> {
-  const { product_id, warehouse_id, limit, offset, tenantId, signal, retry } = params
+  const { product_id, warehouse_id, limit, offset, tenantId, signal, retry, silent } = params
   const qs = buildQuery({ product_id, warehouse_id, limit, offset })
-  const body = await apiFetch<ItemsEnvelope<StockSnapshot>>("/stock/snapshots" + qs, { tenantId, signal, retry })
+  const body = await apiFetch<ItemsEnvelope<StockSnapshot>>("/stock/snapshots" + qs, { tenantId, signal, retry, silent })
   return body.items ?? []
 }
 

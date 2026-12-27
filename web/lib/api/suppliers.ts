@@ -26,6 +26,7 @@ export interface SupplierListParams {
   tenantId?: string
   signal?: AbortSignal
   retry?: number
+  silent?: boolean
 }
 
 export interface SupplierListResult {
@@ -48,10 +49,10 @@ export type SupplierUpdateInput = Partial<SupplierCreateInput>
 export async function listSuppliers(
   params: SupplierListParams = {}
 ): Promise<SupplierListResult> {
-  const { q, limit = 20, offset = 0, tenantId, signal, retry } = params
+  const { q, limit = 20, offset = 0, tenantId, signal, retry, silent } = params
   const usp = new URLSearchParams({ limit: String(limit), offset: String(offset) })
   if (q) usp.set("q", q)
-  return apiFetch<SupplierListResult>(`/suppliers?${usp.toString()}`, { tenantId, signal, retry })
+  return apiFetch<SupplierListResult>(`/suppliers?${usp.toString()}`, { tenantId, signal, retry, silent })
 }
 
 export async function getSupplier(id: string, tenantId?: string): Promise<SupplierItem> {

@@ -24,6 +24,7 @@ export interface WarehouseListParams {
   tenantId?: string
   signal?: AbortSignal
   retry?: number
+  silent?: boolean
 }
 
 export interface WarehouseListResult {
@@ -45,10 +46,10 @@ export type WarehouseUpdateInput = Partial<WarehouseCreateInput>
 export async function listWarehouses(
   params: WarehouseListParams = {}
 ): Promise<WarehouseListResult> {
-  const { q, limit = 20, offset = 0, tenantId, signal, retry } = params
+  const { q, limit = 20, offset = 0, tenantId, signal, retry, silent } = params
   const usp = new URLSearchParams({ limit: String(limit), offset: String(offset) })
   if (q) usp.set("q", q)
-  return apiFetch<WarehouseListResult>(`/warehouses?${usp.toString()}`, { tenantId, signal, retry })
+  return apiFetch<WarehouseListResult>(`/warehouses?${usp.toString()}`, { tenantId, signal, retry, silent })
 }
 
 export async function getWarehouse(id: string, tenantId?: string): Promise<WarehouseItem> {

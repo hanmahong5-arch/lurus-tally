@@ -1,13 +1,14 @@
 "use client"
 
-import { useCallback, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import Link from "next/link"
-import { getReceivables, unpaidByPartner, openBillsHref } from "@/lib/api/receivables"
+import { openBillsHref } from "@/lib/api/receivables"
 import { formatCNY } from "@/lib/format"
 import { extractApiError } from "@/lib/api/errors"
 import { statementHref } from "@/lib/api/receipts"
 import { ReceiptDialog } from "@/components/receipt-dialog"
-import { useAbortableEffect } from "@/hooks/useAbortableEffect"
+import { useTenantId } from "@/hooks/use-tenant-id"
+import { usePartnerList } from "../customers/use-partner-list"
 import { useRole } from "@/hooks/use-role"
 import { toast } from "sonner"
 import type { ColumnDef } from "@tanstack/react-table"
@@ -71,35 +72,41 @@ const EMPTY_FORM: SupplierForm = {
  * a create/edit/view drawer (W3.D1).
  */
 export default function SuppliersPage() {
+  const tenantId = useTenantId()
+  const { role } = useRole()
+  return <SuppliersWorkspace key={JSON.stringify([tenantId, role])} tenantId={tenantId} />
+}
+
+function SuppliersWorkspace({ tenantId }: { tenantId?: string }) {
   // 欠款、付款、对账单属于“看收付款”；增删改供应商需要 catalog.write。角色未知时不遮挡，后端兜底。
   const { known, can } = useRole()
-  const canMoney = !known || can("payment.read")
   // 请求失败即关闭：会话还没回来时不发受限请求，角色确定后再取。
   const fetchMoney = known && can("payment.read")
+  const partners = usePartnerList(listSuppliers, "ap", tenantId, fetchMoney, PAGE_SIZE)
+  if (partners.denied) return <PageContainer><p role="alert">{partners.error}</p></PageContainer>
+  return <SuppliersContent {...partners} />
+}
+
+function SuppliersContent({
+  items, total, loading, error, q, offset, setOffset, owed, refresh, refreshOwed, handleSearchChange,
+}: ReturnType<typeof usePartnerList<SupplierItem>>) {
+  const { known, can } = useRole()
+  const canMoney = !known || can("payment.read")
   const canPay = !known || can("payment.record")
   const canEdit = !known || can("catalog.write")
-  const [items, setItems] = useState<SupplierItem[]>([])
-  const [total, setTotal] = useState(0)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [q, setQ] = useState("")
-  const [offset, setOffset] = useState(0)
-
-  // 欠款汇总只取一次；失败时欠款列显示“—”，不影响供应商列表本身。
-  const [owed, setOwed] = useState<Map<string, string> | null>(null)
-  const [owedTick, setOwedTick] = useState(0)
   const [showImport, setShowImport] = useState(false)
-  useAbortableEffect((signal, isCancelled) => {
-    if (!fetchMoney) return
-    getReceivables("ap", { signal })
-      .then((r) => {
-        if (!isCancelled()) setOwed(unpaidByPartner(r))
-      })
-      .catch(() => {})
-  }, [owedTick, fetchMoney])
 
   // 整笔付款：先预览会付清哪几张进货单，确认后刷新欠款。
-  const [payFor, setPayFor] = useState<SupplierItem | null>(null)
+  // ReceiptDialog resets its draft when owed changes. Snapshot only the opening amount.
+  const [payFor, setPayFor] = useState<{ id: string; name: string; amount: string } | null>(null)
+  useEffect(() => {
+    if (!owed) setPayFor(null)
+  }, [owed])
+
+  function openPayment({ id, name }: SupplierItem) {
+    const amount = owed?.get(id)
+    if (amount) setPayFor({ id, name, amount })
+  }
 
   const [drawerItem, setDrawerItem] = useState<SupplierItem | null>(null)
   const [drawerMode, setDrawerMode] = useState<"view" | "edit" | "create">("view")
@@ -107,44 +114,7 @@ export default function SuppliersPage() {
   const [saving, setSaving] = useState(false)
   const [form, setForm] = useState<SupplierForm>(EMPTY_FORM)
 
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const confirm = useConfirm()
-
-  const load = useCallback(
-    (query: string, off: number, signal?: AbortSignal, isCancelled?: () => boolean) => {
-      setLoading(true)
-      setError(null)
-      listSuppliers({ q: query || undefined, limit: PAGE_SIZE, offset: off, signal, retry: 2 })
-        .then((res) => {
-          if (isCancelled?.()) return
-          setItems(res.items ?? [])
-          setTotal(res.total)
-        })
-        .catch((e) => {
-          if (isCancelled?.() || signal?.aborted) return
-          setError(extractApiError(e).message)
-        })
-        .finally(() => {
-          if (isCancelled?.()) return
-          setLoading(false)
-        })
-    },
-    []
-  )
-
-  useAbortableEffect((signal, isCancelled) => {
-    load(q, offset, signal, isCancelled)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [offset])
-
-  function handleSearchChange(value: string) {
-    setQ(value)
-    if (debounceRef.current) clearTimeout(debounceRef.current)
-    debounceRef.current = setTimeout(() => {
-      setOffset(0)
-      load(value, 0)
-    }, 300)
-  }
 
   function openCreate() {
     setDrawerItem(null)
@@ -203,7 +173,7 @@ export default function SuppliersPage() {
         toast.success("供应商已更新")
       }
       closeDrawer()
-      load(q, offset)
+      refresh()
     } catch (e) {
       toast.error("保存失败：" + extractApiError(e).message)
     } finally {
@@ -221,7 +191,7 @@ export default function SuppliersPage() {
     if (!ok) return
     try {
       await deleteSupplier(item.id)
-      load(q, offset)
+      refresh()
     } catch (e) {
       toast.error("删除失败：" + extractApiError(e).message)
     }
@@ -281,7 +251,7 @@ export default function SuppliersPage() {
       cell: ({ row }) => (
         <div className="flex justify-end gap-3" onClick={(e) => e.stopPropagation()}>
           {canPay && Number(owed?.get(row.original.id) ?? 0) > 0 && (
-            <button type="button" onClick={() => setPayFor(row.original)} className="text-xs text-primary hover:underline">
+            <button type="button" onClick={() => openPayment(row.original)} className="text-xs text-primary hover:underline">
               付款
             </button>
           )}
@@ -376,7 +346,7 @@ export default function SuppliersPage() {
               actions={
                 <>
                   {canPay && hasOwed && (
-                    <button type="button" onClick={() => setPayFor(item)} className="text-xs text-primary hover:underline">
+                    <button type="button" onClick={() => openPayment(item)} className="text-xs text-primary hover:underline">
                       付款
                     </button>
                   )}
@@ -489,7 +459,7 @@ export default function SuppliersPage() {
           </div>
         )}
       </Sheet>
-      {payFor && (
+      {payFor && owed && (
         <ReceiptDialog
           open
           onOpenChange={(o) => {
@@ -498,8 +468,8 @@ export default function SuppliersPage() {
           direction="ap"
           partnerId={payFor.id}
           partnerName={payFor.name}
-          owed={owed?.get(payFor.id)}
-          onDone={() => setOwedTick((n) => n + 1)}
+          owed={payFor.amount}
+          onDone={refreshOwed}
         />
       )}
       <CsvImportDialog
@@ -509,7 +479,10 @@ export default function SuppliersPage() {
         templateFilename="供应商导入模板.csv"
         fetchTemplate={supplierImportTemplate}
         importFile={(file, idempotencyKey) => importSuppliers(file, { idempotencyKey })}
-        onImported={() => load(q, 0)}
+        onImported={() => {
+          setOffset(0)
+          refresh()
+        }}
       />
     </PageContainer>
   )

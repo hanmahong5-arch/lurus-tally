@@ -27,6 +27,7 @@ export interface CustomerListParams {
   tenantId?: string
   signal?: AbortSignal
   retry?: number
+  silent?: boolean
 }
 
 export interface CustomerListResult {
@@ -47,10 +48,10 @@ export type CustomerCreateInput = {
 export async function listCustomers(
   params: CustomerListParams = {}
 ): Promise<CustomerListResult> {
-  const { q, limit = 20, offset = 0, tenantId, signal, retry } = params
+  const { q, limit = 20, offset = 0, tenantId, signal, retry, silent } = params
   const usp = new URLSearchParams({ limit: String(limit), offset: String(offset) })
   if (q) usp.set("q", q)
-  return apiFetch<CustomerListResult>(`/customers?${usp.toString()}`, { tenantId, signal, retry })
+  return apiFetch<CustomerListResult>(`/customers?${usp.toString()}`, { tenantId, signal, retry, silent })
 }
 
 export async function getCustomer(id: string, tenantId?: string): Promise<CustomerItem> {

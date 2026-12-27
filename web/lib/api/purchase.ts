@@ -148,6 +148,7 @@ export interface ListPurchaseBillsParams extends BillFilterParams {
   tenantId?: string
   signal?: AbortSignal
   retry?: number
+  silent?: boolean
 }
 
 export function appendBillFilters(usp: URLSearchParams, f: BillFilterParams): void {
@@ -211,10 +212,10 @@ export async function cancelPurchaseBill(id: string, tenantId?: string): Promise
 export async function listPurchaseBills(
   params: ListPurchaseBillsParams = {}
 ): Promise<{ items: BillHead[]; total: number; summary?: BillListSummary }> {
-  const { page = 1, size = 20, tenantId, signal, retry, ...filters } = params
+  const { page = 1, size = 20, tenantId, signal, retry, silent, ...filters } = params
   const usp = new URLSearchParams({ page: String(page), size: String(size) })
   appendBillFilters(usp, filters)
-  return apiFetch(`/purchase-bills?${usp.toString()}`, { tenantId, signal, retry })
+  return apiFetch(`/purchase-bills?${usp.toString()}`, { tenantId, signal, retry, silent })
 }
 
 export async function getPurchaseBill(id: string, tenantId?: string, signal?: AbortSignal): Promise<BillDetail> {

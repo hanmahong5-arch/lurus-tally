@@ -30,11 +30,11 @@ export interface ReceivablesResult {
 
 export async function getReceivables(
   direction: ReceivableDirection,
-  opts: { tenantId?: string; signal?: AbortSignal; retry?: number; asOf?: string } = {}
+  opts: { tenantId?: string; signal?: AbortSignal; retry?: number; silent?: boolean; asOf?: string } = {}
 ): Promise<ReceivablesResult> {
-  const { tenantId, signal, retry, asOf } = opts
+  const { tenantId, signal, retry, silent, asOf } = opts
   const q = asOf ? `&as_of=${encodeURIComponent(asOf)}` : ""
-  return apiFetch<ReceivablesResult>(`/receivables?direction=${direction}${q}`, { tenantId, signal, retry })
+  return apiFetch<ReceivablesResult>(`/receivables?direction=${direction}${q}`, { tenantId, signal, retry, silent })
 }
 
 /** partner_id -> unpaid amount, for the 欠款 column on the customer / supplier pages. */

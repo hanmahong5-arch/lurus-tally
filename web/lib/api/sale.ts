@@ -150,6 +150,7 @@ export interface ListSaleBillsParams extends BillFilterParams {
   tenantId?: string
   signal?: AbortSignal
   retry?: number
+  silent?: boolean
 }
 
 export async function createSaleBill(
@@ -197,10 +198,10 @@ export async function cancelSaleBill(id: string, tenantId?: string): Promise<voi
 export async function listSaleBills(
   params: ListSaleBillsParams = {}
 ): Promise<{ items: SaleBillHead[]; total: number; summary?: BillListSummary }> {
-  const { page = 1, size = 20, tenantId, signal, retry, ...filters } = params
+  const { page = 1, size = 20, tenantId, signal, retry, silent, ...filters } = params
   const usp = new URLSearchParams({ page: String(page), size: String(size) })
   appendBillFilters(usp, filters)
-  return apiFetch(`/sale-bills?${usp.toString()}`, { tenantId, signal, retry })
+  return apiFetch(`/sale-bills?${usp.toString()}`, { tenantId, signal, retry, silent })
 }
 
 export async function getSaleBill(id: string, tenantId?: string, signal?: AbortSignal): Promise<SaleBillDetail> {

@@ -16,7 +16,7 @@ import {
   BILL_STATUS_LABEL,
 } from "@/lib/api/purchase"
 import { BILL_STATUS_TONE } from "@/lib/status"
-import { useAbortableEffect } from "@/hooks/useAbortableEffect"
+import { useLiveRead, isAccessError } from "@/hooks/use-live-read"
 import { useTenantId } from "@/hooks/use-tenant-id"
 import { useRole } from "@/hooks/use-role"
 import {
@@ -50,7 +50,7 @@ const STATUS_TABS: TabItem<BillStatus | undefined>[] = [
   { label: "已取消", value: 9 },
 ]
 
-function PurchasesPageInner() {
+function PurchasesPageInner({ tenantId }: { tenantId?: string }) {
   const router = useRouter()
   const { filters, update, reset } = useBillFilters()
   const status = filters.status
@@ -61,7 +61,6 @@ function PurchasesPageInner() {
   const [reloadTick, setReloadTick] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const tenantId = useTenantId()
   // Purchase lines are prices. Cost viewers get the whole list; a clerk gets "my drafts",
   // products and quantities only (the backend narrows the read and drops every amount);
   // a cashier gets nothing. An unknown role is not hidden; the backend decides.
@@ -88,8 +87,8 @@ function PurchasesPageInner() {
     [date_from, date_to, partner_id, payment_status, invoice_status, q, mine],
   )
 
-  useAbortableEffect(
-    (signal, isCancelled) => {
+  useLiveRead(
+    (signal, isCancelled, background) => {
       if (!roleKnown) return // 会话未回来前不发请求，角色确定后再取
       if (!canList) {
         setLoading(false)
@@ -104,20 +103,27 @@ function PurchasesPageInner() {
         setLoading(false)
         return
       }
-      setLoading(true)
-      setError(null)
+      if (!background) {
+        setLoading(true)
+        setError(null)
+      }
       // A clerk's "my drafts" is not date-bound: the backend already pins creator and status, and the
       // clerk has no filter bar to widen a default month.
       const query = priceBlind ? { page, size: PAGE_SIZE } : { page, size: PAGE_SIZE, status, ...params }
-      listPurchaseBills({ ...query, tenantId, signal, retry: 2 })
+      return listPurchaseBills({ ...query, tenantId, signal, retry: background ? 0 : 2, silent: background })
         .then((res) => {
           if (isCancelled()) return
+          setError(null)
           setBills(res.items ?? [])
           setTotal(res.total)
           setSummary(res.summary)
         })
         .catch((e) => {
           if (isCancelled() || signal.aborted) return
+          if (background && !isAccessError(e)) return
+          setBills([])
+          setSummary(undefined)
+          setTotal(0)
           setError(extractApiError(e).message)
         })
         .finally(() => {
@@ -456,9 +462,10 @@ function PurchasesPageInner() {
 }
 
 export default function PurchasesPage() {
+  const tenantId = useTenantId()
   return (
     <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">加载中...</div>}>
-      <PurchasesPageInner />
+      <PurchasesPageInner key={tenantId} tenantId={tenantId} />
     </Suspense>
   )
 }
