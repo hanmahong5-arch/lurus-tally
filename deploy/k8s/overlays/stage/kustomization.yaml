@@ -87,5 +87,6 @@ images:
   # History: see git log of this file for older tags.
   - name: ghcr.io/hanmahong5-arch/lurus-tally-backend
     newTag: main-7aa0cfe
+  # Web only: renew active workspace views across devices. No migration.
   - name: ghcr.io/hanmahong5-arch/lurus-tally-web
-    newTag: main-7aa0cfe
+    newTag: main-da18ab0
