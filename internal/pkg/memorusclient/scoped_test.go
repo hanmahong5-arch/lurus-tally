@@ -7,13 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hanmahong5-arch/lurus-tally/internal/pkg/memorusclient/memorustest"
 )
 
 func TestScopedContract(t *testing.T) {
@@ -45,55 +43,12 @@ func assertRejected(t *testing.T, body string) {
 	}
 }
 
-func TestScopedLive(t *testing.T) {
-	binary := os.Getenv("TALLY_TEST_MEMORUS_SERVER")
-	if binary == "" {
-		t.Skip("set TALLY_TEST_MEMORUS_SERVER to the absolute server path")
-	}
-	dir := t.TempDir()
-	cfg := filepath.Join(dir, "config.toml")
-
-	if err := os.WriteFile(cfg, []byte(`[memory.vector_store]
-provider="sqlite"
-path="./memories.db"
-[memory.history]
-enabled=true
-db_path="./history.db"
-[memory.lexical]
-enabled=true
-`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	key := rand.Text()
-	start := func(run string) (func(string) *Client, func()) {
-		t.Helper()
-		portFile := filepath.Join(dir, run+".port")
-		cmd := exec.Command(binary, "serve", "--bind", "127.0.0.1", "--port", "0", "--port-file", portFile, "--config", cfg)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "MEMORUS_API_KEY="+key)
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		stop := func() {
-			if cmd.ProcessState == nil {
-				_ = cmd.Process.Kill()
-				_ = cmd.Wait()
-			}
-		}
-		t.Cleanup(stop)
-		var port int
-		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
-			raw, _ := os.ReadFile(portFile)
-			port, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
-			if port > 0 {
-				break
-			}
-		}
-		if port <= 0 {
-			t.Fatal("server did not publish a port")
-		}
+func newLiveServerStarter(t *testing.T, key string) func(run, extra string) (func(string) *Client, func()) {
+	start := memorustest.Starter(t, key)
+	return func(run, extra string) (func(string) *Client, func()) {
+		url, stop := start(run, extra)
 		newClient := func(k string) *Client {
-			c, err := New(Config{BaseURL: fmt.Sprintf("http://127.0.0.1:%d/api/v1", port), APIKey: k, JSONSearch: true})
+			c, err := New(Config{BaseURL: url, APIKey: k, JSONSearch: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -101,7 +56,12 @@ enabled=true
 		}
 		return newClient, stop
 	}
-	newClient, stop := start("write")
+}
+
+func TestScopedLive(t *testing.T) {
+	key := rand.Text()
+	start := newLiveServerStarter(t, key)
+	newClient, stop := start("write", "")
 	c := newClient(key)
 	ctx := context.Background()
 	const query = "TALLY428"
@@ -110,7 +70,7 @@ enabled=true
 		t.Fatal(err)
 	}
 	stop()
-	newClient, stop = start("read")
+	newClient, stop = start("read", "")
 	c = newClient(key)
 	filter := map[string]string{"subject_id": "partner:abc"}
 	hits, err := c.SearchWithFilter(ctx, "shop", query, 5, filter)
@@ -134,6 +94,6 @@ enabled=true
 	}
 	empty(c.Search(ctx, "shop", query, 5))
 	stop()
-	newClient, _ = start("after-delete")
+	newClient, _ = start("after-delete", "")
 	empty(newClient(key).Search(ctx, "shop", query, 5))
 }

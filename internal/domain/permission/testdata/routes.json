@@ -43,6 +43,7 @@
   "GET /api/v1/tenant/printer/status": "print.receipt",
   "PATCH /api/v1/team/members/:account_id": "team.manage",
   "POST /api/v1/ai/chat": "ai.use",
+  "POST /api/v1/ai/customer-memory/verify": "ai.use",
   "POST /api/v1/ai/plans/:plan_id/cancel": "ai.execute",
   "POST /api/v1/ai/plans/:plan_id/confirm": "ai.execute",
   "POST /api/v1/ai/plans/:plan_id/revert": "ai.execute",

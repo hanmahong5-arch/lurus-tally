@@ -43,6 +43,8 @@ type Orchestrator struct {
 	router    *llmclient.Router // nil → every task uses model
 	extractor *Extractor        // nil → drafts are not cross-checked by a second reading
 	model     string
+
+	paymentHandoff bool
 }
 
 // NewOrchestrator constructs an Orchestrator.

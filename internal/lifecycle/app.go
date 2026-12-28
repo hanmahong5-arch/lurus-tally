@@ -555,6 +555,9 @@ func NewApp(cfg *config.Config) (*App, error) {
 			}
 			if memClient != nil {
 				orchestrator.WithMemory(memClient)
+				if cfg.MemoryHandoff {
+					orchestrator.WithPaymentHandoff()
+				}
 				l.Info("memorus memory enabled",
 					slog.String("memorus_url", cfg.MemoryBaseURL))
 			}

@@ -230,6 +230,14 @@ func (r *SQLSaleRepo) ListRecentSaleLines(ctx context.Context, tenantID uuid.UUI
 // customerPartnerTypes are the partner types that buy from the tenant.
 const customerPartnerTypes = `('customer','both','member')`
 
+// ActiveCustomer restricts memory verification to current buyers in this shop.
+func (r *SQLSaleRepo) ActiveCustomer(ctx context.Context, tenantID, customerID uuid.UUID) (bool, error) {
+	const q = `SELECT EXISTS (SELECT 1 FROM tally.partner WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL AND partner_type IN ` + customerPartnerTypes + `)`
+	var active bool
+	err := dbscope.From(ctx, r.db).QueryRowContext(ctx, q, tenantID, customerID).Scan(&active)
+	return active, err
+}
+
 // MatchCustomers returns customers whose name contains name, plus distinct
 // walk-in names on quick-checkout sale bills that equal name (quick checkout
 // has no partner record; it writes the customer's name into bill_head.remark).

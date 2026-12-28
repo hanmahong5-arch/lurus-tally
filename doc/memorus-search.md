@@ -11,3 +11,27 @@ TALLY_TEST_MEMORUS_SERVER=/absolute/path/to/memorus-server go test -count=1 -v .
 ```
 
 The live test launches three loopback processes in sequence against one temporary SQLite store. It writes a synthetic customer preference, kills and restarts the server, verifies scoped recall, other-shop and other-customer misses, pre-write history and rejected credentials, then deletes and checks absence before and after another restart. It does not measure backup erasure or answer quality.
+
+
+## 付款方式复核 / Payment handoff
+
+先在 Memorus 配置按密钥绑定来源和租户的独立发送方、接收方。使用单值路由 payment_method，主体类型 partner，唯一属性 payment_method，启用 handoff，仅授权指定接收方及其当前版本号。配置示例见 [真实客户端测试](../internal/pkg/memorusclient/handoff_live_test.go)。撤回时移除接收方或递增版本号，所有实例生效后复测。不要复用旧版本号。撤回交接不会撤回普通读取权限。
+
+In a Tally instance with AI routes enabled, configure MEMORUS_BASE_URL ending in /api/v1 and MEMORUS_API_KEY for the authenticated recipient. Enable MEMORUS_HANDOFF=true and restart only the pilot. Default off. Roll back by disabling the flag and restarting. This is independent of MEMORUS_JSON_SEARCH. Suppress request/response bodies and subject paths in proxy logs.
+
+POST /api/v1/ai/customer-memory/verify accepts only customer_id (canonical UUID) and revision (64 lowercase hex characters) as JSON, up to 1024 bytes. The authenticated shop determines user_id. The subject is partner:<customer_id>. The caller needs ai.use and cost.view plus the existing AI entitlement. The trusted sender supplies a revision issued for this recipient. No model, search or cached answer participates.
+
+| HTTP | 客户端处理 / Client behavior |
+| --- | --- |
+| 200 supported | 仅本次展示 value 和一条 evidence_ids 引用。再次使用前复核。Display as text and reverify before reuse. |
+| 200 stale | 清除旧值，重新取得授权证据。Clear the prior value. Do not infer whether the customer exists. |
+| 400 / 401 / 403 | 检查输入、登录或权限，禁止显示历史值。Check input or access. |
+| 503 | 暂不可核实，允许手工确认。Check configuration and service health before retrying. |
+
+This lookup is advisory. It never records a payment or changes the ledger. No receipt delivery UI is included. Ordinary chat recall follows a separate path.
+
+```sh
+TALLY_TEST_MEMORUS_SERVER=/absolute/path/to/memorus-server go test -count=1 -v ./internal/pkg/memorusclient ./internal/adapter/handler/ai -run 'Test(PaymentHandoff|HandoffLive|ScopedLive)'
+```
+
+真实服务用例复用临时 SQLite。门店身份由测试注入，客户查询使用 SQL 模拟，尚需在预发布环境验证真实登录、权限、数据库和代理。未设置二进制路径时跳过真实服务用例。
