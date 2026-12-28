@@ -51,8 +51,11 @@ try {
   const first = page.getByText("青松商行", { exact: true }).first()
   stage("sign-in")
   if (production) {
-    const providers = await (await page.request.get("/api/auth/providers")).json()
+    const providerResponse = await page.request.get("/api/auth/providers")
+    stage("providers " + providerResponse.status())
+    const providers = await providerResponse.json()
     expect(Object.keys(providers)).toEqual(["oidc"])
+    stage("login-navigation")
     await page.goto("/login?callbackUrl=%2Fcustomers")
     await page.getByRole("button", { name: "使用 Lurus 账户登录" }).click()
     await page.waitForURL(url => url.pathname === "/customers" || url.pathname === "/api/auth/error")
@@ -86,6 +89,24 @@ try {
   await expect(attribute).toBeEnabled()
   expect(started).toBeDefined()
   timings.firstMs = elapsed()
+  const profileQuery = process.env.TALLY_TEST_QUERY_TIMING === "1"
+  if (profileQuery) {
+    await page.addInitScript(() => {
+      // Compare the very same control at selection and dispatch without
+      // introducing an extra roundtrip between those two interactions.
+      let target, startX
+      document.addEventListener("change", event => {
+        if (event.target.getAttribute("aria-label") !== "记忆属性") return
+        target = event.target.parentElement.querySelector("button")
+        startX = target.getBoundingClientRect().x
+      }, true)
+      document.addEventListener("click", event => {
+        if (target?.contains(event.target) && window.queryShift === undefined) {
+          window.queryShift = Math.round(Math.abs(startX - target.getBoundingClientRect().x))
+        }
+      }, true)
+    })
+  }
   stage("reload")
   started = performance.now()
   await page.reload()
@@ -162,7 +183,20 @@ try {
   await attribute.selectOption("payment_method")
   stage("evidence")
   started = performance.now()
-  const call = page.waitForResponse(r => r.url().endsWith("/customer-memory/evidence"))
+  const isEvidence = r => r.url().endsWith("/customer-memory/evidence")
+  let sentAt, receivedAt
+  if (profileQuery) {
+    const onRequest = req => {
+      if (!isEvidence(req)) return
+      sentAt = elapsed()
+      page.off("request", onRequest)
+    }
+    page.on("request", onRequest)
+  }
+  const call = page.waitForResponse(isEvidence).then(response => {
+    if (profileQuery) receivedAt = elapsed()
+    return response
+  })
   await panel.getByRole("button", { name: "查询" }).click()
   const res = await call
   expect(res.status()).toBe(200)
@@ -170,6 +204,15 @@ try {
   await expect(panel).toContainText("月结30天")
   await expect(panel).toContainText(evidence)
   timings.evidenceMs = elapsed()
+  if (profileQuery) {
+    expect(sentAt).toBeGreaterThanOrEqual(0)
+    expect(receivedAt).toBeGreaterThanOrEqual(sentAt)
+    timings.dispatchMs = sentAt
+    timings.headersMs = receivedAt - sentAt
+    timings.visibleMs = timings.evidenceMs - receivedAt
+    timings.shiftPx = await page.evaluate(() => window.queryShift)
+    expect(timings.shiftPx).toBeGreaterThanOrEqual(0)
+  }
   stage("source")
   const sourceButton = panel.getByRole("button", { name: "查看来源" })
   const read = page.waitForResponse(r => r.url().endsWith("/customer-memory/source"))
@@ -337,7 +380,8 @@ try {
   await verifyHandoff("staleAfterEraseMs")
   console.log("REVIEW_RESULT", JSON.stringify(timings))
 } catch (error) {
-  stage("failed " + error.name)
+  const networkCode = String(error.message).match(/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ERR_UNSAFE_PORT|ERR_CONNECTION_REFUSED)\b/)?.[0]
+  stage("failed " + error.name + (networkCode ? " " + networkCode : ""))
   if (page && process.env.TALLY_TEST_SCREENSHOT) {
     stage("hydration " + JSON.stringify(await page.evaluate(() => ({
       ready: document.readyState,

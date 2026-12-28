@@ -400,6 +400,7 @@ function CustomersContent({
       />
 
       <Sheet
+        stationary
         open={showDrawer}
         onOpenChange={(o) => {
           if (!o) closeDrawer()

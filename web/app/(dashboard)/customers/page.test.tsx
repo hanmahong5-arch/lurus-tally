@@ -44,6 +44,9 @@ describe("CustomersPage duplicate create", () => {
 
     await waitFor(() => expect(api.getCustomer).toHaveBeenCalledWith("c-9"))
     expect(await screen.findByText("C-0009")).toBeInTheDocument()
+    const drawer = screen.getByRole("dialog")
+    expect(drawer).toHaveClass("right-0")
+    expect(drawer.className).not.toMatch(/translate-x-|transition-transform/)
     expect(screen.queryByText("查看已有客户")).not.toBeInTheDocument()
   })
 })

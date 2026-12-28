@@ -229,6 +229,24 @@ A matched response contains exactly status, evidence_id, value, content and effe
 **测试边界**　Next 开发模式首次按需编译时曾间歇出现页面外框已显示、客户列表未发请求。脚本现在先请求一次页面完成编译，再进行浏览器导航，不自动重试交互。连续 4 次通过只覆盖预编译后的开发路由。上线前需在预发布环境使用实际 SSO 和生产静态资源单独验证首次访问。设置截图路径时，失败截图会保存在同路径追加 `.failure.png` 的文件中。
 
 
+### 第 169 轮 · 客户详情首查 / First query in the customer drawer
+
+客户详情的内容直接显示在最终位置，背景仍淡入。其他页面的抽屉保留原来的滑动方式。
+未提前读客户资料或记忆，也未改变授权、缓存、失效时间和删除确认。需要回退时去掉
+客户页 Sheet 上的 stationary 属性并重新构建。
+
+在第 84 轮生产构建步骤中同时开启 NEXT_PUBLIC_MEMORUS_REVIEW、NEXT_PUBLIC_MEMORUS_CORRECT
+和 NEXT_PUBLIC_MEMORUS_FORGET。测试时设置 TALLY_TEST_CORRECT=1、TALLY_TEST_FORGET=1、
+TALLY_TEST_QUERY_TIMING=1，不设置 TALLY_TEST_FORGE_ROOT。使用 Memorus 的
+scripts/bench/tally_review.py 和 --profile query 解析 20 轮串行日志。
+
+The optional query profile measures action start to browser request, request to
+response headers and headers to verified visible content. The first interval
+includes browser automation waiting for the button to stop moving. The second
+includes the proxy and service. Neither isolates database latency. shiftPx is
+the absolute horizontal displacement of the lookup button between selection
+and click. No timing is collected by the product in normal use.
+
 ### 第 84 轮 · 首访和恢复 / First navigation and recovery
 
 先在 web 目录安装固定依赖并执行生产构建。每次生产模式测试均启动独立的本机身份服务、Next 服务器、Chromium、Go 测试后端和 SQLite Memorus。使用合成店主走登录页、OIDC 授权码、PKCE、JWKS 和 Tally JWT 中间件。生产构建中只允许 OIDC 提供方。门店映射、店主角色、客户目录、审计与部分业务接口仍为测试替身。不要将测试身份服务放入部署配置。

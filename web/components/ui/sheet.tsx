@@ -13,14 +13,14 @@ export interface SheetProps {
   children?: ReactNode
   footer?: ReactNode
   side?: "right" | "left"
+  /** Keep immediate actions at their final coordinates while the backdrop fades. */
+  stationary?: boolean
   className?: string
 }
 
 /**
- * Sheet is the single side-drawer — one width (`w-full sm:max-w-md`), one
- * slide transition driven by Base UI's `data-starting/ending-style`. Use it for
- * detail panels and inline editors; it reconciles the 420/480/full-width
- * drawers the audit found.
+ * Shared drawer for detail panels and inline editors. Base UI drives
+ * the default slide transition. A stationary panel keeps the backdrop fade.
  */
 export function Sheet({
   open,
@@ -30,6 +30,7 @@ export function Sheet({
   children,
   footer,
   side = "right",
+  stationary = false,
   className,
 }: SheetProps) {
   return (
@@ -39,10 +40,11 @@ export function Sheet({
         <Dialog.Popup
           className={cn(
             "fixed inset-y-0 z-50 flex w-full flex-col bg-background shadow-xl outline-none sm:max-w-md",
-            "transition-transform duration-200 ease-out",
-            side === "right"
-              ? "right-0 border-l border-border data-[ending-style]:translate-x-full data-[starting-style]:translate-x-full"
-              : "left-0 border-r border-border data-[ending-style]:-translate-x-full data-[starting-style]:-translate-x-full",
+            side === "right" ? "right-0 border-l border-border" : "left-0 border-r border-border",
+            !stationary && "transition-transform duration-200 ease-out",
+            !stationary && (side === "right"
+              ? "data-[ending-style]:translate-x-full data-[starting-style]:translate-x-full"
+              : "data-[ending-style]:-translate-x-full data-[starting-style]:-translate-x-full"),
             className
           )}
         >
