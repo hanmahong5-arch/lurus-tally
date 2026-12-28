@@ -195,3 +195,16 @@ go test -v -count=5 ./internal/adapter/handler/ai -run '^TestCustomerCorrectionL
 使用临时数据库。把月结30天更正为月结60天并重启，向客户上下文提出不含答案的问题。旧值必须消失，新值只出现一次。删除两个版本后再次重启，模型输入必须与原问题完全相同。默认搜索可以返回旧引文，接入方应使用当前属性视图并过滤重复的结构化命中。
 
 This test exercises the real prompt builder after correction and erasure across restarts. It checks the context supplied to a model. It does not call a model or measure answer accuracy.
+
+### Forge 联调 / Forge contract
+
+The Memorus repository's `scripts/eval/forge_tally.py` builds the Go test
+binary and runs `TestForgePaymentHandoffLive` against a disposable loopback
+server. The test supplies a shop and role in the Gin context and simulates
+an active customer. It exercises the Tally HTTP handler, permission check,
+orchestrator and real Memorus client. It does not run login, billing checks,
+the production customer database or the browser. A clerk must get 403 before
+customer lookup. The owner must receive only the current proof or stale.
+
+联调使用临时身份和合成偏好，禁止使用生产密钥。先配置独立接收方，再显式启用
+Tally 复核，最后开放 Forge 签发。任何更正、撤权或删除后，使用前重新复核。
