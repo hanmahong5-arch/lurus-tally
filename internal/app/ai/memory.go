@@ -19,11 +19,72 @@ import (
 	"github.com/hanmahong5-arch/lurus-tally/internal/pkg/memorusclient"
 )
 
-// ObjectReader is implemented by memory clients that serve memorus' object
-// view (memorusclient.Client does): a customer's typed facts by slot, the
-// value in force per single-valued slot, and what disagrees.
+// ObjectReader requires a verified shop filter, including for historical reads.
 type ObjectReader interface {
-	GetObject(ctx context.Context, subjectID string, asOf *time.Time) (*memorusclient.ObjectView, error)
+	GetScopedObject(ctx context.Context, userID, subjectID string, asOf *time.Time) (*memorusclient.ObjectView, error)
+}
+
+// scopedFacts is the sole source of typed customer facts for both chat paths.
+func scopedFacts(mc MemoryClient, ctx context.Context, shop, subject string, at *time.Time) ([]memorusclient.Memory, map[string]bool) {
+	reader, ok := mc.(ObjectReader)
+	if !ok || strings.TrimSpace(shop) == "" {
+		return nil, nil
+	}
+	v, err := reader.GetScopedObject(ctx, shop, subject, at)
+	if err != nil {
+		if !errors.Is(err, memorusclient.ErrUnsupported) {
+			countMemoryOp(memOpRecall, err)
+		}
+		return nil, nil
+	}
+	if v == nil || v.Truncated || v.SubjectID != subject || v.UserID != shop || (at == nil) != (v.AsOf == nil) || (at != nil && !at.Equal(*v.AsOf)) {
+		return nil, nil
+	}
+	// Prevent a second, unlabelled search copy from bypassing a conflict or cap.
+	ids := map[string]bool{}
+	for _, slot := range v.Slots {
+		for _, f := range slot.Values {
+			ids[f.ID] = true
+		}
+		if slot.Current != nil {
+			ids[slot.Current.ID] = true
+		}
+	}
+	for _, c := range v.Conflicts {
+		for _, id := range c.IDs {
+			ids[id] = true
+		}
+	}
+	return typedMemories(v, subject), ids
+}
+
+// A typed search hit may be obsolete or disputed even when highly ranked.
+// Only untyped notes can supplement the authoritative object view.
+func searchNotes(rows []memorusclient.Memory, shop, subject string, typed map[string]bool) []memorusclient.Memory {
+	notes := make([]memorusclient.Memory, 0, len(rows))
+	for _, m := range rows {
+		if typed[m.ID] || (m.UserID != "" && m.UserID != shop) {
+			continue
+		}
+		if id, ok := m.Metadata["user_id"]; ok && id != shop {
+			continue
+		}
+		inner, _ := m.Metadata["metadata"].(map[string]any)
+		if id, ok := inner["tally_tenant_id"]; ok && id != shop {
+			continue
+		}
+		if _, ok := inner[MemorySlotKey]; ok {
+			continue
+		}
+		if _, ok := m.Metadata[MemorySlotKey]; ok {
+			continue
+		}
+		if subject != "" && memorySubject(m) != subject {
+			continue
+		}
+		notes = append(notes, m)
+	}
+	return notes
 }
 
 // multiValuesPerSlot bounds how many rows of one multi-valued slot (allergy,
@@ -50,27 +111,36 @@ func typedMemories(view *memorusclient.ObjectView, subject string) []memorusclie
 		return map[string]any{"metadata": map[string]any{MemorySubjectKey: subject, MemorySlotKey: slot}}
 	}
 	var conflicts, singles, multis []memorusclient.Memory
+	blocked := map[string]bool{}
+	warn := func(slot string) {
+		if blocked[slot] {
+			return
+		}
+		blocked[slot] = true
+		conflicts = append(conflicts, memorusclient.Memory{ID: "conflict:" + slot, Content: "记录不一致，请向店主确认，不要自行选一个。", Metadata: tag(slot)})
+	}
 	for _, c := range view.Conflicts {
-		var values []string
-		if s := view.Slot(c.Slot); s != nil {
-			for _, id := range c.IDs {
-				for _, v := range s.Values {
-					if v.ID == id {
-						values = append(values, v.Content)
-					}
-				}
-			}
-		}
-		if len(values) < 2 {
-			continue
-		}
-		conflicts = append(conflicts, memorusclient.Memory{
-			ID:       "conflict:" + c.Slot,
-			Content:  "记录不一致，请向店主确认，不要自行选一个：" + strings.Join(values, " ／ "),
-			Metadata: tag(c.Slot),
-		})
+		warn(c.Slot)
 	}
 	for _, s := range view.Slots {
+		// Do not let inconsistent writer metadata turn a single payment
+		// method into multiple simultaneously valid choices.
+		if slot, known := customerSlot(s.Slot); known && slot.Single != s.Single {
+			warn(s.Slot)
+		}
+		if s.Single && (len(s.Values) != 1 || s.Current == nil || len(s.Current.ConflictWith) > 0 || (len(s.Values) == 1 && s.Values[0].ID != s.Current.ID)) {
+			warn(s.Slot)
+		}
+		for _, row := range s.Values {
+			if len(row.ConflictWith) > 0 {
+				warn(s.Slot)
+			}
+		}
+	}
+	for _, s := range view.Slots {
+		if blocked[s.Slot] {
+			continue
+		}
 		if s.Single {
 			if s.Current != nil {
 				singles = append(singles, memorusclient.Memory{ID: s.Current.ID, Content: s.Current.Content, Metadata: tag(s.Slot)})
@@ -168,7 +238,7 @@ func AugmentWithCustomerMemory(mc MemoryClient, ctx context.Context, userID, use
 // recallMemories is AugmentWithCustomerMemory that also returns how many
 // memories went into the prompt.
 func recallMemories(mc MemoryClient, ctx context.Context, userID, userMessage string, customer *CustomerRef) (string, int) {
-	if mc == nil {
+	if mc == nil || strings.TrimSpace(userID) == "" {
 		return userMessage, 0
 	}
 	// Memories are kept per shop and may hold purchase prices the owner said
@@ -183,29 +253,26 @@ func recallMemories(mc MemoryClient, ctx context.Context, userID, userMessage st
 	}
 	if customer != nil {
 		subject := CustomerSubject(customer.ID)
-		// The typed facts come from the object view (the value in force per
-		// slot, conflicts listed); a server without it, or a failed read,
-		// falls back to the filtered search alone, as before.
-		var own []memorusclient.Memory
-		if or, ok := mc.(ObjectReader); ok {
-			view, verr := or.GetObject(ctx, subject, nil)
-			if verr != nil && !errors.Is(verr, memorusclient.ErrUnsupported) {
-				countMemoryOp(memOpRecall, verr)
-			}
-			if verr == nil {
-				own = typedMemories(view, subject)
-			}
-		}
+		own, typed := scopedFacts(mc, ctx, userID, subject, nil)
+		memories = searchNotes(memories, userID, "", typed)
 		if fs, ok := mc.(FilteredSearcher); ok {
 			var rows []memorusclient.Memory
 			rows, err = fs.SearchWithFilter(ctx, userID, userMessage, customerMemoryFetch,
 				map[string]string{MemorySubjectKey: subject})
 			countMemoryOp(memOpRecall, err)
-			own = append(own, rows...)
+			if err == nil {
+				own = append(own, searchNotes(rows, userID, subject, typed)...)
+			}
 		}
 		memories = customerMemories(own, memories, subject, customer.Name)
 	} else {
-		memories = relevantMemories(memories)
+		var general []memorusclient.Memory
+		for _, m := range searchNotes(memories, userID, "", nil) {
+			if memorySubject(m) == "" {
+				general = append(general, m)
+			}
+		}
+		memories = relevantMemories(general)
 	}
 	if len(memories) == 0 {
 		return userMessage, 0

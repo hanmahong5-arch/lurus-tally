@@ -237,7 +237,8 @@ func TestAugmentWithCustomerMemory_LabelsTheSlot(t *testing.T) {
 	zhang := CustomerSubject(zhangID)
 	h := hit("z1", "张三以后改用微信付款", 0.8, zhang, false)
 	h.Metadata["metadata"].(map[string]any)[MemorySlotKey] = "payment_method"
-	mc := &filteringMemory{own: []memorusclient.Memory{h}}
+	pay := fact("z1", h.Content, "微信")
+	mc := &objectMemory{filteringMemory: filteringMemory{own: []memorusclient.Memory{h}}, view: &memorusclient.ObjectView{SubjectID: zhang, Slots: []memorusclient.SlotView{{Slot: "payment_method", Single: true, Current: &pay, Values: []memorusclient.Fact{pay}}}}}
 	out := AugmentWithCustomerMemory(mc, context.Background(), "u", "接待张三要注意什么", &CustomerRef{ID: zhangID, Name: "张三"})
 	if !strings.Contains(out, "（客户 张三·付款方式）张三以后改用微信付款") {
 		t.Fatalf("slot label missing:\n%s", out)

@@ -262,14 +262,14 @@ func TestAugmentWithCustomerMemory_KeepsOtherCustomersOut(t *testing.T) {
 	}
 }
 
-func TestAugmentWithCustomerMemory_NoCustomerIsUnchanged(t *testing.T) {
+func TestAugmentWithCustomerMemory_NoCustomerWithholdsCustomerNotes(t *testing.T) {
 	mc := &filteringMemory{similar: []memorusclient.Memory{hit("l1", "李四喜欢全糖", 0.9, CustomerSubject(liID), false)}}
 	out := AugmentWithCustomerMemory(mc, context.Background(), "u", "糖", nil)
 	if mc.filtered != nil {
 		t.Fatal("no filtered search without a customer")
 	}
-	if !strings.Contains(out, "李四喜欢全糖") {
-		t.Fatalf("unfiltered recall must be as before:\n%s", out)
+	if out != "糖" {
+		t.Fatalf("unresolved customer must withhold customer notes:\n%s", out)
 	}
 }
 

@@ -15,7 +15,7 @@ func TestSearchWithFilter_SendsMetadataEqualityParams(t *testing.T) {
 			t.Errorf("query params: %s", r.URL.RawQuery)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"results":[{"id":"m1","memory":"张三喜欢少糖","score":0.9,"metadata":{"metadata":{"subject_id":"partner:1"}}}]}`))
+		_, _ = w.Write([]byte(`{"results":[{"id":"m1","user_id":"u1","memory":"张三喜欢少糖","score":0.9,"metadata":{"metadata":{"subject_id":"partner:1"}}}]}`))
 	}))
 	defer srv.Close()
 
@@ -32,5 +32,19 @@ func TestSearchWithFilter_SendsMetadataEqualityParams(t *testing.T) {
 	}
 	if len(hits) != 1 || hits[0].Content != "张三喜欢少糖" {
 		t.Errorf("hits = %+v", hits)
+	}
+}
+
+func TestLegacySearchRequiresShopOnEveryHit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[{"id":"1","user_id":"shop","content":"safe"},{"id":"2","content":"missing shop"}]}`))
+	}))
+	defer srv.Close()
+	client, err := New(Config{BaseURL: srv.URL + "/api/v1", APIKey: "key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits, err := client.Search(context.Background(), "shop", "q", 5); err == nil || hits != nil {
+		t.Fatal("accepted mixed unscoped results")
 	}
 }

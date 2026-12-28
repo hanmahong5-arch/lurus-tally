@@ -52,7 +52,7 @@ func (m *asOfMemory) SearchAsOf(_ context.Context, _, _ string, _ int, metaEq ma
 }
 
 func TestRecallAsOf_ReadsTheCustomersNotesAtThatTime(t *testing.T) {
-	mc := &asOfMemory{answer: []memorusclient.Memory{{Content: "张三只收现金"}}}
+	mc := &asOfMemory{answer: []memorusclient.Memory{hit("c1", "张三只收现金", 1, CustomerSubject(zhangID), false)}}
 	call := llmclient.Message{Role: "assistant", ToolCalls: []llmclient.ToolCall{{
 		ID: "a1", Type: "function",
 		Function: llmclient.ToolCallFunction{Name: recallAsOfTool, Arguments: `{"customer":"张三","as_of":"2026-03"}`},

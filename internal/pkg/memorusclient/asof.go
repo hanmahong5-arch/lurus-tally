@@ -111,7 +111,7 @@ func (c *Client) search(ctx context.Context, userID, query string, limit int, me
 			r.CreatedAt, _ = r.Metadata["created_at"].(string)
 		}
 		if strings.TrimSpace(r.ID) == "" || strings.TrimSpace(content) == "" ||
-			(userID != "" && ((r.UserID != "" && r.UserID != userID) || (scopedUser != "" && scopedUser != userID))) {
+			(userID != "" && (r.UserID != userID || (scopedUser != "" && scopedUser != userID))) {
 			return nil, fmt.Errorf("%w: invalid search hit", ErrUnavailable)
 		}
 		if c.jsonSearch {

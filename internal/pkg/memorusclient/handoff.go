@@ -124,7 +124,7 @@ func (c *Client) handoff(ctx context.Context, userID, subject, route string, inp
 
 // Decode exact, case-sensitive field names. Ordinary struct decoding accepts
 // duplicate or case-folded keys, which can change the meaning of a verdict.
-func decodeHandoff(raw []byte, expected string) (map[string]json.RawMessage, error) {
+func objectFields(raw []byte, limit int) (map[string]json.RawMessage, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
 		return nil, ErrUnavailable
@@ -133,7 +133,7 @@ func decodeHandoff(raw []byte, expected string) (map[string]json.RawMessage, err
 	for d.More() {
 		tok, err := d.Token()
 		key, ok := tok.(string)
-		if err != nil || !ok || fields[key] != nil || len(fields) >= 3 {
+		if err != nil || !ok || fields[key] != nil || len(fields) >= limit {
 			return nil, ErrUnavailable
 		}
 		var field json.RawMessage
@@ -144,6 +144,14 @@ func decodeHandoff(raw []byte, expected string) (map[string]json.RawMessage, err
 	}
 	if tok, err := d.Token(); err != nil || tok != json.Delim('}') || d.Decode(new(any)) != io.EOF {
 		return nil, ErrUnavailable
+	}
+	return fields, nil
+}
+
+func decodeHandoff(raw []byte, expected string) (map[string]json.RawMessage, error) {
+	fields, err := objectFields(raw, 3)
+	if err != nil {
+		return nil, err
 	}
 	var status string
 	if json.Unmarshal(fields["status"], &status) != nil {

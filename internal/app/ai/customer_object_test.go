@@ -22,9 +22,13 @@ type objectMemory struct {
 	viewRead int
 }
 
-func (m *objectMemory) GetObject(_ context.Context, subject string, asOf *time.Time) (*memorusclient.ObjectView, error) {
+func (m *objectMemory) GetScopedObject(_ context.Context, shop, subject string, asOf *time.Time) (*memorusclient.ObjectView, error) {
 	m.viewRead++
 	m.gotSubj, m.gotAsOf = subject, asOf
+	if m.view != nil {
+		m.view.UserID = shop
+		m.view.AsOf = asOf
+	}
 	return m.view, m.viewErr
 }
 
@@ -116,13 +120,13 @@ func TestRecall_ConflictIsShownNotChosen(t *testing.T) {
 	if line == "" {
 		t.Fatalf("no conflict line:\n%s", out)
 	}
-	if !strings.Contains(line, "（客户 张三·付款方式）") || !strings.Contains(line, "张三只收现金") || !strings.Contains(line, "张三改月结") || !strings.Contains(line, "不要自行选一个") {
-		t.Errorf("the conflict line must name both values and say to ask:\n%s", line)
+	if !strings.Contains(line, "（客户 张三·付款方式）") || strings.Contains(out, "现金") || strings.Contains(out, "月结") || !strings.Contains(line, "不要自行选一个") {
+		t.Errorf("the conflict line must hide both values and say to ask:\n%s", line)
 	}
 }
 
 // A customer with many multi-valued notes (allergy/other) must not push the
-// single-valued current fact and the conflict warning out of the recall cap:
+// conflict warning out of the recall cap. A disputed value stays hidden.
 // typedMemories must emit conflicts and single-valued slots before capping
 // each multi-valued slot to its newest few.
 func TestRecall_SingleSlotAndConflictSurviveManyMultiValues(t *testing.T) {
@@ -146,8 +150,8 @@ func TestRecall_SingleSlotAndConflictSurviveManyMultiValues(t *testing.T) {
 	}
 	mc := &objectMemory{view: view}
 	out := AugmentWithCustomerMemory(mc, context.Background(), "u", "接待张三要注意什么", &CustomerRef{ID: zhangID, Name: "张三"})
-	if !strings.Contains(out, "（客户 张三·付款方式）张三改月结") {
-		t.Errorf("single-valued current slot must survive many multi-valued notes:\n%s", out)
+	if strings.Contains(out, "月结") || strings.Contains(out, "现金") {
+		t.Errorf("conflicted payment must remain hidden:\n%s", out)
 	}
 	if !strings.Contains(out, "记录不一致") {
 		t.Errorf("conflict warning must survive many multi-valued notes:\n%s", out)
@@ -226,8 +230,12 @@ type asOfObjectMemory struct {
 	gotAsOf *time.Time
 }
 
-func (m *asOfObjectMemory) GetObject(_ context.Context, subject string, asOf *time.Time) (*memorusclient.ObjectView, error) {
+func (m *asOfObjectMemory) GetScopedObject(_ context.Context, shop, subject string, asOf *time.Time) (*memorusclient.ObjectView, error) {
 	m.gotSubj, m.gotAsOf = subject, asOf
+	if m.view != nil {
+		m.view.UserID = shop
+		m.view.AsOf = asOf
+	}
 	return m.view, nil
 }
 
@@ -318,4 +326,59 @@ func TestRememberCustomerFact_SinceAndReplacesGoThroughAddWithOptions(t *testing
 		t.Errorf("a plain fact must go through Add: optsUsed=%d writes=%d", mc.optsUsed, len(mc.settled()))
 	}
 	_ = reqs
+}
+
+func TestRecallNoRawTypedFallback(t *testing.T) {
+	subject := CustomerSubject(zhangID)
+	raw := hit("raw", "raw-private", 1, subject, false)
+	raw.Metadata["metadata"].(map[string]any)[MemorySlotKey] = "payment_method"
+	note := hit("note", "safe-note", 1, subject, false)
+	foreign := hit("bad", "other-shop", 1, subject, false)
+	foreign.UserID = "other"
+	for _, kind := range []string{"unsupported", "offline", "truncated", "other", "conflict", "implicit", "cardinality", "row-conflict"} {
+		t.Run(kind, func(t *testing.T) {
+			v := zhangView()
+			m := &objectMemory{view: v, filteringMemory: filteringMemory{own: []memorusclient.Memory{raw, note, foreign}, similar: []memorusclient.Memory{raw}}}
+			switch kind {
+			case "unsupported":
+				m.viewErr = memorusclient.ErrUnsupported
+			case "offline":
+				m.viewErr = memorusclient.ErrUnavailable
+			case "truncated":
+				v.Truncated = true
+			case "other":
+				v.SubjectID = CustomerSubject(liID)
+			case "conflict":
+				v.Conflicts = []memorusclient.Conflict{{Slot: "payment_method", IDs: []string{"p2", "raw"}}}
+			case "implicit":
+				v.Slots[0].Values = append(v.Slots[0].Values, fact("old", "old-private", "old"))
+			case "cardinality":
+				v.Slots[0].Single = false
+				v.Slots[0].Current = nil
+			case "row-conflict":
+				v.Slots[0].Values[0].ConflictWith = []string{"raw"}
+			}
+			out := AugmentWithCustomerMemory(m, context.Background(), "u", "问", &CustomerRef{ID: zhangID})
+			if !strings.Contains(out, "safe-note") || strings.Contains(out, "微信") || strings.Contains(out, "private") || strings.Contains(out, "other-shop") {
+				t.Fatalf("unsafe recall %s", out)
+			}
+		})
+	}
+	if out := AugmentWithCustomerMemory(&filteringMemory{similar: []memorusclient.Memory{raw}}, context.Background(), "u", "问", nil); out != "问" {
+		t.Fatal(out)
+	}
+}
+
+func TestRecallAsOfConflictsWithholdBothValues(t *testing.T) {
+	v := zhangView()
+	v.Conflicts = []memorusclient.Conflict{{Slot: "payment_method", IDs: []string{"p2", "old"}}}
+	sub := CustomerSubject(zhangID)
+	raw := hit("old", "raw-private", 1, sub, false)
+	raw.Metadata["metadata"].(map[string]any)[MemorySlotKey] = "payment_method"
+	m := &asOfObjectMemory{view: v, asOfMemory: asOfMemory{answer: []memorusclient.Memory{raw, hit("p2", "unlabelled-private", 1, sub, false), hit("u", "safe-note", 1, sub, false), hit("x", "foreign", 1, CustomerSubject(liID), false)}}}
+	o, _ := factOrchestrator(t, []CustomerRef{{ID: zhangID, Name: "张三"}}, m)
+	res, err := o.recallCustomerFactsAsOf(context.Background(), uuid.New(), `{"customer":"张三","as_of":"2026-03"}`)
+	if err != nil || strings.Contains(res, "微信") || strings.Contains(res, "private") || strings.Contains(res, "foreign") || !strings.Contains(res, "safe-note") || !strings.Contains(res, "记录不一致") {
+		t.Fatalf("%v %s", err, res)
+	}
 }

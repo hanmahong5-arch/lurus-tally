@@ -13,7 +13,7 @@ func TestSearchAsOf_SendsTheMomentAndTheFilter(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r.URL.Query()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"results":[{"id":"m1","content":"张三只收现金","score":0.9,"created_at":"2026-03-01T00:00:00Z"}]}`))
+		_, _ = w.Write([]byte(`{"results":[{"id":"m1","user_id":"t1","content":"张三只收现金","score":0.9,"created_at":"2026-03-01T00:00:00Z"}]}`))
 	}))
 	defer srv.Close()
 	c, err := New(Config{BaseURL: srv.URL, APIKey: "k"})

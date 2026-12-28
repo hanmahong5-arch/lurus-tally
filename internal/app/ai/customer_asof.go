@@ -72,6 +72,9 @@ func parseAsOf(raw string, now time.Time) (time.Time, error) {
 // recallCustomerFactsAsOf resolves the customer and reads the notes that
 // held at as_of. Unknown or ambiguous customers read nothing.
 func (o *Orchestrator) recallCustomerFactsAsOf(ctx context.Context, tenantID uuid.UUID, argsJSON string) (string, error) {
+	if costHidden(ctx) || tenantID == uuid.Nil {
+		return "", fmt.Errorf("%s: memory unavailable", recallAsOfTool)
+	}
 	var args recallAsOfArgs
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return "", fmt.Errorf("%s: invalid args: %w", recallAsOfTool, err)
@@ -106,40 +109,27 @@ func (o *Orchestrator) recallCustomerFactsAsOf(ctx context.Context, tenantID uui
 	rctx, cancel := context.WithTimeout(ctx, asyncMemoryWriteTimeout)
 	defer cancel()
 	subject := CustomerSubject(c.ID)
-	// Typed values as they stood at `at` come from the object view (a
-	// backdated 「从三月起月结」 is placed where it held, not where it was
-	// recorded); the untyped notes from the time search. Without the view
-	// everything comes from the search, as before.
 	var facts []string
-	typed := map[string]bool{}
-	if or, ok := o.memory.(ObjectReader); ok {
-		if view, verr := or.GetObject(rctx, subject, &at); verr == nil {
-			for _, s := range view.Slots {
-				label := s.Slot
-				if cs, ok := customerSlot(s.Slot); ok {
-					label = cs.Label
-				}
-				values := s.Values
-				if s.Single && s.Current != nil {
-					values = []memorusclient.Fact{*s.Current}
-				}
-				for _, v := range values {
-					typed[v.ID] = true
-					facts = append(facts, label+"："+v.Content)
-				}
-			}
+	seen := map[string]bool{}
+	rows, typed := scopedFacts(o.memory, rctx, tenantID.String(), subject, &at)
+	for _, m := range rows {
+		label := memoryMetaString(m, MemorySlotKey)
+		if cs, ok := customerSlot(label); ok {
+			label = cs.Label
 		}
+		seen[m.ID] = true
+		facts = append(facts, label+"："+m.Content)
 	}
 	hits, err := searcher.SearchAsOf(rctx, tenantID.String(), query, customerMemoryLimit,
 		map[string]string{MemorySubjectKey: subject}, at)
 	if err != nil {
 		return jsonMarshal(map[string]interface{}{"customer": c.Name, "note": "memory is unavailable — tell the user"})
 	}
-	for _, h := range hits {
-		if typed[h.ID] || (len(typed) > 0 && memoryMetaString(h, MemorySlotKey) != "") {
-			continue // already listed from the view, or a typed row the view did not hold then
+	for _, h := range searchNotes(hits, tenantID.String(), subject, typed) {
+		if !seen[h.ID] {
+			facts = append(facts, h.Content)
+			seen[h.ID] = true
 		}
-		facts = append(facts, h.Content)
 	}
 	out := map[string]interface{}{
 		"customer": c.Name,
@@ -147,7 +137,9 @@ func (o *Orchestrator) recallCustomerFactsAsOf(ctx context.Context, tenantID uui
 		"facts":    facts,
 		"note":     "notes that were current at as_of; later changes are not included",
 	}
-	if len(facts) == 0 {
+	if typed == nil {
+		out["note"] = "typed facts unavailable — do not infer missing or current values"
+	} else if len(facts) == 0 {
 		out["note"] = "nothing had been noted about this customer by then"
 	}
 	return jsonMarshal(out)

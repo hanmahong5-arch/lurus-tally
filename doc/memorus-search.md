@@ -35,3 +35,18 @@ TALLY_TEST_MEMORUS_SERVER=/absolute/path/to/memorus-server go test -count=1 -v .
 ```
 
 真实服务用例复用临时 SQLite。门店身份由测试注入，客户查询使用 SQL 模拟，尚需在预发布环境验证真实登录、权限、数据库和代理。未设置二进制路径时跳过真实服务用例。
+
+
+## 普通聊天和历史查询 / Scoped customer recall
+
+先升级 Memorus。验证 GET /api/v1/objects/{subject_id}?user_id={shop}&include_untyped=false 响应包含完全相同的 user_id、subject_id 和所请求的 as_of 时刻，且 truncated 为 false。禁止代理共享缓存或记录含客户、门店的完整 URL。随后发布 Tally。门店来自登录上下文。此保护始终开启，独立于 MEMORUS_HANDOFF 和 MEMORUS_JSON_SEARCH。
+
+当前和历史的结构化事实只取自通过复核的对象。单值属性发生重叠、冲突标记存在或与客户属性定义不符时，只提示确认，不把冲突值交给模型。未能唯一识别客户时，不带入标记了客户的备注。搜索结果缺失门店归属时整批丢弃。旧服务未返回门店标识时，结构化事实暂不可用，已验证的普通备注仍可使用。回退请关闭记忆并重启，不要恢复旧版无门店过滤的对象读取。
+
+Deleting only a correction can reopen its predecessor. To forget the attribute, remove every version in scope and verify current and historical absence. This fixture checks online recall only. It does not attest to erasure from backups. Free-text notes without a slot and prior chat messages can independently mention the same value.
+
+The live test uses the same customer UUID and service key in two shops. Both GET and POST search modes must pass current prompts, correction, historical tool output, deletion of a correction and removal of both typed rows. Run with a freshly built server. A skipped test provides no live evidence.
+
+```sh
+TALLY_TEST_MEMORUS_SERVER=/absolute/path/to/memorus-server go test -count=1 -v ./internal/pkg/memorusclient ./internal/app/ai -run 'Test(ScopedObject|ScopedCustomerRecallLive|RecallNoRawTypedFallback|RecallAsOfConflicts|LegacySearchRequiresShop)'
+```

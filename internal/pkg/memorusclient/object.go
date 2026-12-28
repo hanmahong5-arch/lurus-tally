@@ -58,6 +58,7 @@ type Conflict struct {
 // ObjectView is a subject's typed facts grouped by slot. An unknown subject
 // is an empty view, never an error.
 type ObjectView struct {
+	UserID     string
 	SubjectID  string
 	ObjectType string
 	AsOf       *time.Time
@@ -98,6 +99,7 @@ type factJSON struct {
 }
 
 type objectJSON struct {
+	UserID     string `json:"user_id"`
 	SubjectID  string `json:"subject_id"`
 	ObjectType string `json:"object_type"`
 	AsOf       string `json:"as_of"`
@@ -184,7 +186,12 @@ func (c *Client) GetObject(ctx context.Context, subjectID string, asOf *time.Tim
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
 		return nil, fmt.Errorf("%w: decode object response: %s", ErrUnavailable, err)
 	}
+	return raw.view(), nil
+}
+
+func (raw *objectJSON) view() *ObjectView {
 	view := &ObjectView{
+		UserID:     raw.UserID,
 		SubjectID:  raw.SubjectID,
 		ObjectType: raw.ObjectType,
 		AsOf:       parseTimePtr(raw.AsOf),
@@ -207,7 +214,7 @@ func (c *Client) GetObject(ctx context.Context, subjectID string, asOf *time.Tim
 	for _, cf := range raw.Conflicts {
 		view.Conflicts = append(view.Conflicts, Conflict{Slot: cf.Slot, IDs: cf.IDs, Reason: cf.Reason})
 	}
-	return view, nil
+	return view
 }
 
 // AddOptions are the contract-v2 extras of a write.
