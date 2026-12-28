@@ -22,7 +22,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -51,6 +50,8 @@ func IsUnavailable(err error) bool {
 
 // Config holds the construction parameters for Client.
 type Config struct {
+	// JSONSearch requires a scoped POST-capable server.
+	JSONSearch bool
 	// BaseURL is the base URL of memorus and MUST include the "/api/v1" prefix,
 	// e.g. "http://memorus.lurus-system.svc:8880/api/v1" — every call below does
 	// baseURL+"/memories", while the server nests those routes under /api/v1
@@ -72,9 +73,10 @@ type Config struct {
 // Client wraps memorus REST calls. All fields are unexported and immutable after
 // construction.
 type Client struct {
-	baseURL string
-	apiKey  string
-	http    *http.Client
+	jsonSearch bool
+	baseURL    string
+	apiKey     string
+	http       *http.Client
 }
 
 // New creates a Client from cfg. Returns (nil, nil) when either BaseURL or APIKey
@@ -89,8 +91,9 @@ func New(cfg Config) (*Client, error) {
 		timeout = defaultTimeout
 	}
 	return &Client{
-		baseURL: cfg.BaseURL,
-		apiKey:  cfg.APIKey,
+		baseURL:    cfg.BaseURL,
+		jsonSearch: cfg.JSONSearch,
+		apiKey:     cfg.APIKey,
 		http: &http.Client{
 			Timeout: timeout,
 			// Resilient transport: idempotent GET searches retry on 429/5xx with
@@ -161,63 +164,7 @@ func (c *Client) Add(ctx context.Context, userID string, content string, meta ma
 // Search runs a semantic query against memorus and returns up to limit results
 // scoped to userID.
 func (c *Client) Search(ctx context.Context, userID string, query string, limit int) ([]Memory, error) {
-	params := url.Values{}
-	params.Set("query", query)
-	if userID != "" {
-		params.Set("user_id", userID)
-	}
-	if limit > 0 {
-		params.Set("limit", strconv.Itoa(limit))
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		c.baseURL+"/memories/search?"+params.Encode(), nil)
-	if err != nil {
-		return nil, fmt.Errorf("%w: create search request: %s", ErrUnavailable, err)
-	}
-	req.Header.Set("X-API-Key", c.apiKey)
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrUnavailable, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if err := classifyStatus(resp.StatusCode); err != nil {
-		return nil, err
-	}
-
-	// Response shape: {"results": [...MemoryEntry]}
-	var envelope struct {
-		Results []struct {
-			ID        string         `json:"id"`
-			Memory    string         `json:"memory"`
-			UserID    string         `json:"user_id"`
-			Score     float64        `json:"score"`
-			Metadata  map[string]any `json:"metadata"`
-			CreatedAt string         `json:"created_at"`
-		} `json:"results"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
-		return nil, fmt.Errorf("%w: decode search response: %s", ErrUnavailable, err)
-	}
-
-	out := make([]Memory, 0, len(envelope.Results))
-	for _, r := range envelope.Results {
-		var createdAt time.Time
-		if r.CreatedAt != "" {
-			createdAt, _ = time.Parse(time.RFC3339, r.CreatedAt)
-		}
-		out = append(out, Memory{
-			ID:        r.ID,
-			UserID:    r.UserID,
-			Content:   r.Memory,
-			Metadata:  r.Metadata,
-			Score:     r.Score,
-			CreatedAt: createdAt,
-		})
-	}
-	return out, nil
+	return c.search(ctx, userID, query, limit, nil, "")
 }
 
 // Delete removes a single memory by its ID.
@@ -286,65 +233,7 @@ func warnIfBaseURLLooksPrefixless(raw string) {
 
 // SearchWithFilter is Search restricted to memories whose caller metadata
 // matches every entry of metaEq exactly, e.g. {"subject_id": "partner:<uuid>"}
-// (sent as metadata.<key>=<value>, which memorus turns into equality filters).
+// (GET metadata.<key> parameters or a POST metadata object).
 func (c *Client) SearchWithFilter(ctx context.Context, userID, query string, limit int, metaEq map[string]string) ([]Memory, error) {
-	params := url.Values{}
-	params.Set("query", query)
-	if userID != "" {
-		params.Set("user_id", userID)
-	}
-	if limit > 0 {
-		params.Set("limit", strconv.Itoa(limit))
-	}
-	for k, v := range metaEq {
-		params.Set("metadata."+k, v)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		c.baseURL+"/memories/search?"+params.Encode(), nil)
-	if err != nil {
-		return nil, fmt.Errorf("%w: create search request: %s", ErrUnavailable, err)
-	}
-	req.Header.Set("X-API-Key", c.apiKey)
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrUnavailable, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if err := classifyStatus(resp.StatusCode); err != nil {
-		return nil, err
-	}
-
-	var envelope struct {
-		Results []struct {
-			ID        string         `json:"id"`
-			Memory    string         `json:"memory"`
-			UserID    string         `json:"user_id"`
-			Score     float64        `json:"score"`
-			Metadata  map[string]any `json:"metadata"`
-			CreatedAt string         `json:"created_at"`
-		} `json:"results"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
-		return nil, fmt.Errorf("%w: decode search response: %s", ErrUnavailable, err)
-	}
-
-	out := make([]Memory, 0, len(envelope.Results))
-	for _, r := range envelope.Results {
-		var createdAt time.Time
-		if r.CreatedAt != "" {
-			createdAt, _ = time.Parse(time.RFC3339, r.CreatedAt)
-		}
-		out = append(out, Memory{
-			ID:        r.ID,
-			UserID:    r.UserID,
-			Content:   r.Memory,
-			Metadata:  r.Metadata,
-			Score:     r.Score,
-			CreatedAt: createdAt,
-		})
-	}
-	return out, nil
+	return c.search(ctx, userID, query, limit, metaEq, "")
 }

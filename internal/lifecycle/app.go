@@ -546,8 +546,9 @@ func NewApp(cfg *config.Config) (*App, error) {
 		// Returns (nil, nil) when either is empty — orchestrator degrades gracefully.
 		if cfg.MemoryAPIKey != "" {
 			memClient, merr := memorusclient.New(memorusclient.Config{
-				BaseURL: cfg.MemoryBaseURL,
-				APIKey:  cfg.MemoryAPIKey,
+				JSONSearch: cfg.MemoryJSONSearch,
+				BaseURL:    cfg.MemoryBaseURL,
+				APIKey:     cfg.MemoryAPIKey,
 			})
 			if merr != nil {
 				return nil, fmt.Errorf("lifecycle: cannot init memorus client: %w", merr)

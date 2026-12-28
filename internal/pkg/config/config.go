@@ -93,8 +93,9 @@ type Config struct {
 	// Both must be set to enable memory recall in the AI Drawer.
 	// When either is empty: log "memorus: disabled", AI still works without recall.
 	// The client joins paths by concatenation, so the base MUST include /api/v1.
-	MemoryBaseURL string // MEMORUS_BASE_URL: e.g. http://memorus-r.lurus-system.svc:8880/api/v1
-	MemoryAPIKey  string // MEMORUS_API_KEY: X-API-Key header value
+	MemoryJSONSearch bool
+	MemoryBaseURL    string // MEMORUS_BASE_URL: e.g. http://memorus-r.lurus-system.svc:8880/api/v1
+	MemoryAPIKey     string // MEMORUS_API_KEY: X-API-Key header value
 
 	// Cloud receipt printing (Feie). USER/UKEY empty -> cloud-print disabled, till falls back to browser print.
 	FeieUser   string // FEIE_USER (secret)
@@ -220,6 +221,7 @@ func Load() (*Config, error) {
 		AIModelExtract:       optional("AI_MODEL_EXTRACT", ""),
 		AIPlanTTLSeconds:     aiPlanTTL,
 		LLMModelPricesCNY:    optional("LLM_MODEL_PRICES_CNY", ""),
+		MemoryJSONSearch:     optional("MEMORUS_JSON_SEARCH", "false") == "true",
 		MemoryBaseURL:        optional("MEMORUS_BASE_URL", ""),
 		MemoryAPIKey:         optional("MEMORUS_API_KEY", ""),
 		FeieUser:             optional("FEIE_USER", ""),
