@@ -69,3 +69,52 @@ export async function getCustomerEvidence(
   }
   return fresh
 }
+
+export type Matched = Extract<Source, { status: "matched" }>
+const correction = z.union([
+  z.strictObject({ status: z.literal("changed") }),
+  z.strictObject({ status: z.literal("applied"), evidence_id: proof.evidence_id }),
+])
+
+export function validCorrectionValue(value: string) {
+  const chars = Array.from(value)
+  return chars.length > 0 && chars.length <= 200 && value === value.trim() &&
+    chars.every((char) => {
+      const code = char.codePointAt(0)!
+      return code >= 32 && (code < 127 || code > 159) &&
+        (code < 0xd800 || code > 0xdfff) && code !== 0xfffd
+    })
+}
+
+// Never replay the write. Only disclose a fresh read matching its new receipt.
+export async function correctCustomerEvidence(
+  tenantId: string, customerId: string, attribute: keyof typeof attributes,
+  expected: Matched, value: string, signal: AbortSignal,
+) {
+  if (process.env.NEXT_PUBLIC_MEMORUS_CORRECT !== "true" ||
+    !validCorrectionValue(expected.value) || !validCorrectionValue(value) || value === expected.value) {
+    throw new Error("Invalid correction")
+  }
+  signal.throwIfAborted()
+  const receipt = correction.parse(await apiFetch<unknown>("/ai/customer-memory/correct", {
+    method: "POST",
+    tenantId,
+    body: JSON.stringify({
+      customer_id: customerId, attribute, expected_shop_id: tenantId,
+      expected_evidence_id: expected.evidence_id, expected_value: expected.value,
+      value, confirm: "correct_current",
+    }),
+    cache: "no-store",
+    idempotencyKey: null,
+    silent: true,
+    signal,
+  }))
+  signal.throwIfAborted()
+  if (receipt.status === "changed") return receipt
+  if (receipt.evidence_id === expected.evidence_id) throw new Error("Unchanged receipt")
+  const fresh = await getCustomerEvidence(tenantId, customerId, attribute, signal)
+  if (fresh.status !== "supported" || fresh.evidence_id !== receipt.evidence_id || fresh.value !== value) {
+    throw new Error("Unverified correction")
+  }
+  return { ...fresh, verified: true as const }
+}

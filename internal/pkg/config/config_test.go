@@ -323,3 +323,20 @@ func TestConfig_DefaultAIModel_EmptyUnlessConfigured(t *testing.T) {
 		t.Errorf("DefaultAIModel: want configured value, got %q", cfg.DefaultAIModel)
 	}
 }
+
+func TestCustomerCorrectionRequiresExplicitReviewAndWrite(t *testing.T) {
+	for _, tc := range []struct {
+		review, correct string
+		enabled         bool
+	}{
+		{"", "", false}, {"true", "", false}, {"", "true", false}, {"true", "1", false}, {"true", "true", true},
+	} {
+		env := fullEnv()
+		env["MEMORUS_REVIEW"], env["MEMORUS_CORRECT"] = tc.review, tc.correct
+		setEnv(t, env)
+		cfg, err := config.Load()
+		if err != nil || cfg.MemoryCorrect != tc.enabled {
+			t.Fatalf("review=%q correct=%q, want enabled=%t, err=%v", tc.review, tc.correct, tc.enabled, err)
+		}
+	}
+}

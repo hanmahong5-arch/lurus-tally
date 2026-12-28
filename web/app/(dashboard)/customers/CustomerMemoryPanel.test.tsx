@@ -244,4 +244,158 @@ describe("CustomerMemoryPanel", () => {
       vi.useRealTimers()
     }
   })
+
+  describe("owner correction", () => {
+    const next = { ...supported, value: "送到东门📦", evidence_id: "8506e711-6279-4d97-b8be-a03baefc4c5e" }
+    const applied = { status: "applied", evidence_id: next.evidence_id }
+    beforeEach(() => vi.stubEnv("NEXT_PUBLIC_MEMORUS_CORRECT", "true"))
+
+    function click(name: string) {
+      fireEvent.click(screen.getByRole("button", { name }))
+    }
+
+    function enter(value: string) {
+      fireEvent.change(screen.getByRole("textbox", { name: "新值" }), { target: { value } })
+    }
+
+    async function prepare() {
+      fetchMock.mockResolvedValueOnce(Response.json(supported)).mockResolvedValueOnce(Response.json(matched))
+      const view = render(panel)
+      select()
+      await act(async () => query())
+      expect(screen.queryByText("更正记忆")).toBeNull()
+      await act(async () => click("查看来源"))
+      click("更正记忆")
+      enter(next.value)
+      click("核对更正")
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      return view
+    }
+
+    it("requires a second opt-in even on a matched source", async () => {
+      vi.stubEnv("NEXT_PUBLIC_MEMORUS_CORRECT", "false")
+      await openSource(Response.json(matched))
+      await screen.findByRole("blockquote")
+      expect(screen.queryByText("更正记忆")).toBeNull()
+    })
+
+    it("validates Unicode scalars, supports revision, and cancels without writing", async () => {
+      await prepare()
+      expect(screen.getByText("张三 · 送货地址")).toBeVisible()
+      expect(screen.getByText(/原值.*送到前台/)).toBeVisible()
+      expect(screen.getByText(/新值.*送到东门/)).toBeVisible()
+      click("修改")
+      expect(screen.getByDisplayValue(next.value)).toBeVisible()
+      for (const value of ["", " ", " A", "A ", supported.value, "a\tb", "a\nb", "a\u009fb", "\ud800", "�", "📦".repeat(201)]) {
+        enter(value)
+        expect(screen.getByText("核对更正")).toBeDisabled()
+      }
+      enter("📦".repeat(200))
+      click("核对更正")
+      click("取消")
+      expect(screen.queryByText("确认更正")).toBeNull()
+      click("更正记忆")
+      expect(screen.getByRole("textbox")).toHaveValue("")
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it("sends one conditional write only after confirmation then verifies the new proof", async () => {
+      await prepare()
+      fetchMock.mockResolvedValueOnce(Response.json(applied)).mockResolvedValueOnce(Response.json(next))
+      click("确认更正")
+      expect(screen.queryByText(supported.evidence_id)).toBeNull()
+      expect(screen.queryByText("确认更正")).toBeNull()
+      expect(screen.getByText("核实中…")).toBeDisabled()
+      expect(await screen.findByText("已更正并核实。")).toBeVisible()
+      expect(screen.getByText(next.value)).toBeVisible()
+      expect(screen.getByText(next.evidence_id)).toBeVisible()
+      expect(screen.queryByRole("blockquote")).toBeNull()
+      expect(screen.queryByText("更正记忆")).toBeNull()
+      expect(fetchMock).toHaveBeenCalledTimes(4)
+      const [url, opts] = fetchMock.mock.calls[2]
+      expect(url).toBe("/api/proxy/ai/customer-memory/correct")
+      expect(opts.method).toBe("POST")
+      expect(opts.cache).toBe("no-store")
+      expect(opts.headers).not.toHaveProperty("Idempotency-Key")
+      expect(JSON.parse(opts.body)).toEqual({
+        expected_shop_id: "shop1", customer_id: "c1", attribute: "delivery_address",
+        expected_evidence_id: supported.evidence_id, expected_value: supported.value,
+        value: next.value, confirm: "correct_current",
+      })
+      expect(fetchMock.mock.calls[3][0]).toBe("/api/proxy/ai/customer-memory/evidence")
+      expect(fetchMock.mock.calls[3][1].body).toEqual(fetchMock.mock.calls[0][1].body)
+    })
+
+    it.each([
+      { body: { status: "changed" }, status: 200, note: /变更或失效/ },
+      { body: { ...applied, evidence_id: supported.evidence_id }, status: 200, note: /更正结果未核实/ },
+      { body: { ...applied, extra: true }, status: 200, note: /更正结果未核实/ },
+      { body: { status: "changed", content: "private" }, status: 200, note: /更正结果未核实/ },
+      { body: {}, status: 403, note: /店主权限/ },
+      { body: {}, status: 503, note: /更正结果未核实/ },
+    ])("drops old evidence on $status $body without retry", async ({ body, status, note }) => {
+      await prepare()
+      const log = vi.spyOn(console, "error").mockImplementation(() => {})
+      try {
+        fetchMock.mockResolvedValueOnce(Response.json(body, { status }))
+        click("确认更正")
+        expect(await screen.findByText(note)).toBeVisible()
+        expect(screen.queryByText(supported.evidence_id)).toBeNull()
+        expect(screen.queryByText(next.value)).toBeNull()
+        expect(screen.queryByText("更正记忆")).toBeNull()
+        expect(fetchMock.mock.calls.filter(([url]) => url.includes("customer-memory/"))).toHaveLength(3)
+      } finally {
+        log.mockRestore()
+      }
+    })
+
+    it.each([{ ...next, value: "其他值" }, { ...next, evidence_id: supported.evidence_id }, { status: "missing" }])(
+      "never reports success on mismatched readback %o", async (fresh) => {
+        await prepare()
+        fetchMock.mockResolvedValueOnce(Response.json(applied)).mockResolvedValueOnce(Response.json(fresh))
+        click("确认更正")
+        expect(await screen.findByText(/更正结果未核实/)).toBeVisible()
+        expect(screen.queryByText("其他值")).toBeNull()
+        expect(screen.queryByText(next.value)).toBeNull()
+        expect(screen.queryByText(supported.evidence_id)).toBeNull()
+        expect(fetchMock).toHaveBeenCalledTimes(4)
+      },
+    )
+
+    it("recovers a lost response with a manual read, never an automatic write", async () => {
+      await prepare()
+      fetchMock.mockRejectedValueOnce(new TypeError("offline")).mockResolvedValueOnce(Response.json(next))
+      click("确认更正")
+      await screen.findByText(/更正结果未核实/)
+      click("重新查询")
+      expect(await screen.findByText(next.value)).toBeVisible()
+      expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/correct"))).toHaveLength(1)
+    })
+
+    it.each(["draft", "pending", "readback", "blur", "customer", "attribute"])(
+      "discards stale correction data after %s", async (action) => {
+        vi.useFakeTimers()
+        try {
+          const { rerender } = await prepare()
+          if (action === "readback") fetchMock.mockResolvedValueOnce(Response.json(applied))
+          let resolve!: (response: Response) => void
+          fetchMock.mockReturnValueOnce(new Promise((done) => { resolve = done }))
+          if (action !== "draft") await act(async () => click("确认更正"))
+          if (action === "customer") rerender(<CustomerMemoryPanel customer={{ ...customer, id: "c2" }} />)
+          else if (action === "blur") fireEvent(window, new Event("blur"))
+          else if (action === "attribute") select("contact")
+          else act(() => vi.advanceTimersByTime(60_000))
+          if (action !== "draft") expect(fetchMock.mock.calls[2][1].signal.aborted).toBe(true)
+          await act(async () => resolve(Response.json(action === "readback" ? next : applied)))
+          expect(fetchMock).toHaveBeenCalledTimes(action === "draft" ? 2 : action === "readback" ? 4 : 3)
+          expect(screen.queryByText("确认更正")).toBeNull()
+          expect(screen.queryByText("已更正并核实。")).toBeNull()
+          expect(screen.queryByText(supported.evidence_id)).toBeNull()
+          expect(screen.queryByText(next.evidence_id)).toBeNull()
+        } finally {
+          vi.useRealTimers()
+        }
+      },
+    )
+  })
 })

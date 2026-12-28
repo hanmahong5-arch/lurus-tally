@@ -4,7 +4,10 @@ import { useEffect, useRef, useState } from "react"
 import { useSession } from "next-auth/react"
 import { Button } from "@/components/ui/button"
 import { useRole } from "@/hooks/use-role"
-import { attributes, getCustomerEvidence, type Evidence, type Source, type Supported } from "@/lib/api/customer-memory"
+import {
+  attributes, correctCustomerEvidence, getCustomerEvidence, validCorrectionValue,
+  type Evidence, type Matched, type Source, type Supported,
+} from "@/lib/api/customer-memory"
 import type { CustomerItem } from "@/lib/api/customers"
 import { ApiError } from "@/lib/api/errors"
 
@@ -28,7 +31,7 @@ export function CustomerMemoryPanel({ customer }: { customer: CustomerItem }) {
     session?.status !== "authenticated" || !user?.id?.trim() || !known || role !== "owner" ||
     !tenantId?.trim() || tenantId !== customer.tenant_id || !customer.id?.trim()) return null
 
-  return <Lookup key={JSON.stringify([user.id, tenantId, customer.id])} tenantId={tenantId} customerId={customer.id} />
+  return <Lookup key={JSON.stringify([user.id, tenantId, customer.id])} tenantId={tenantId} customer={customer} />
 }
 
 function SourceText({ content, value }: { content: string; value: string }) {
@@ -42,9 +45,75 @@ function SourceText({ content, value }: { content: string; value: string }) {
   return <>{before}<mark>{value}</mark>{after}</>
 }
 
-function Lookup({ tenantId, customerId }: { tenantId: string; customerId: string }) {
+function Correction({
+  customer, attribute, current, submit,
+}: {
+  customer: CustomerItem
+  attribute: keyof typeof attributes
+  current: Matched
+  submit: (value: string) => void
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const [reviewing, setReviewing] = useState(false)
+  if (draft === null) {
+    return (
+      <Button type="button" variant="outline" className="min-h-11" onClick={() => setDraft("")}>
+        更正记忆
+      </Button>
+    )
+  }
+  const valid = validCorrectionValue(draft) && draft !== current.value
+  return (
+    <div className="space-y-2 rounded-md border p-3">
+      <h4 className="break-words font-medium">{customer.name} · {attributes[attribute]}</h4>
+      <p className="whitespace-pre-wrap break-words">原值　{current.value}</p>
+      {reviewing ? (
+        <>
+          <p className="whitespace-pre-wrap break-words font-medium">新值　{draft}</p>
+          <p className="text-xs text-muted-foreground">确认后更新这位客户的当前记忆。已有订单保持不变。</p>
+        </>
+      ) : (
+        <>
+          <label className="block">
+            新值
+            <textarea
+              className="mt-1 min-h-11 w-full resize-y rounded-md border bg-background p-2"
+              rows={2}
+              aria-invalid={draft.length > 0 && !valid}
+              autoComplete="off"
+              value={draft}
+              onChange={(event) => setDraft(event.currentTarget.value)}
+            />
+          </label>
+          <p className="text-xs text-muted-foreground">
+            {Array.from(draft).length} / 200　{draft === current.value ? "请输入与原值不同的内容。"
+              : draft && !valid ? "请检查长度、首尾空格、换行或无效字符。" : "仅限单行，首尾不留空格。"}
+          </p>
+        </>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" className="min-h-11" onClick={() => { setDraft(null); setReviewing(false) }}>
+          取消
+        </Button>
+        {reviewing ? (
+          <>
+            <Button type="button" variant="outline" className="min-h-11" onClick={() => setReviewing(false)}>修改</Button>
+            <Button type="button" className="min-h-11" disabled={!valid} onClick={() => submit(draft)}>确认更正</Button>
+          </>
+        ) : (
+          <Button type="button" className="min-h-11" disabled={!valid} onClick={() => setReviewing(true)}>核对更正</Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+type Result = Evidence | Source | (Supported & { verified: true }) | "loading" | "saving" | "unknown" | "denied" | "error" | null
+
+function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerItem }) {
+  const customerId = customer.id
   const [attribute, setAttribute] = useState<keyof typeof attributes | "">("")
-  const [result, setResult] = useState<Evidence | Source | "loading" | "denied" | "error" | null>(null)
+  const [result, setResult] = useState<Result>(null)
   const request = useRef<AbortController | null>(null)
 
   const expiry = useRef<number | undefined>(undefined)
@@ -53,7 +122,7 @@ function Lookup({ tenantId, customerId }: { tenantId: string; customerId: string
     window.clearTimeout(expiry.current)
     request.current?.abort()
     request.current = null
-    setResult(null)
+    setResult((previous) => previous === "saving" ? "unknown" : null)
   }
 
   useEffect(() => {
@@ -72,14 +141,17 @@ function Lookup({ tenantId, customerId }: { tenantId: string; customerId: string
     }
   }, [])
 
-  async function lookup(expected?: Supported) {
+  async function review(expected?: Supported | { current: Matched; value: string }) {
     if (!attribute || request.current || document.hidden) return
     if (!expected) window.clearTimeout(expiry.current)
     const controller = new AbortController()
     request.current = controller
-    setResult("loading")
+    const saving = expected && "current" in expected
+    setResult(saving ? "saving" : "loading")
     try {
-      const response = await getCustomerEvidence(tenantId, customerId, attribute, controller.signal, expected)
+      const response = saving
+        ? await correctCustomerEvidence(tenantId, customerId, attribute, expected.current, expected.value, controller.signal)
+        : await getCustomerEvidence(tenantId, customerId, attribute, controller.signal, expected)
       if (controller.signal.aborted) return
       // Reading the source must neither extend the snapshot nor revive it after expiry.
       if (!expected) expiry.current = window.setTimeout(clearResult, 60_000)
@@ -87,7 +159,7 @@ function Lookup({ tenantId, customerId }: { tenantId: string; customerId: string
     } catch (error) {
       if (controller.signal.aborted) return
       const denied = error instanceof ApiError && [401, 403].includes(error.status)
-      setResult(denied ? "denied" : "error")
+      setResult(denied ? "denied" : saving ? "unknown" : "error")
     } finally {
       if (request.current === controller) request.current = null
     }
@@ -113,19 +185,22 @@ function Lookup({ tenantId, customerId }: { tenantId: string; customerId: string
           <option value="">请选择属性</option>
           {Object.entries(attributes).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
-        <Button size="sm" type="button" disabled={!attribute || result === "loading"} onClick={() => lookup()}>
-          {result === "loading" ? "查询中…" : result ? "重新查询" : "查询"}
+        <Button size="sm" type="button" disabled={!attribute || result === "loading" || result === "saving"} onClick={() => review()}>
+          {result === "saving" ? "核实中…" : result === "loading" ? "查询中…" : result ? "重新查询" : "查询"}
         </Button>
       </div>
       <div role="status" className="empty:hidden">
+        {result === "saving" && <p>正在更正并核实，请勿重复提交。</p>}
+        {result === "unknown" && <p>更正结果未核实，请重新查询后再决定，避免重复提交。</p>}
         {result === "denied" && <p className="text-destructive">无法查看，请确认登录状态和店主权限。</p>}
         {result === "error" && <p className="text-destructive">暂时无法核实，请稍后重试。</p>}
         {result && typeof result === "object" && (result.status === "supported" || result.status === "matched" ? (
           <div className="space-y-2 rounded-md bg-muted/50 p-3">
+            {"verified" in result && <p>已更正并核实。</p>}
             <p className="whitespace-pre-wrap break-words font-medium">{result.value}</p>
             <p className="break-all text-xs text-muted-foreground">证据编号 <code>{result.evidence_id}</code></p>
             {result.status === "supported" ? (
-              <Button type="button" variant="outline" className="min-h-11" onClick={() => lookup(result)}>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => review(result)}>
                 查看来源
               </Button>
             ) : (
@@ -145,6 +220,16 @@ function Lookup({ tenantId, customerId }: { tenantId: string; customerId: string
           </div>
         ) : <p className="text-muted-foreground">{reasons[result.status]}</p>)}
       </div>
+      {process.env.NEXT_PUBLIC_MEMORUS_CORRECT === "true" && attribute &&
+        result && typeof result === "object" && result.status === "matched" &&
+        validCorrectionValue(result.value) && (
+          <Correction
+            customer={customer}
+            attribute={attribute}
+            current={result}
+            submit={(value) => review({ current: result, value })}
+          />
+        )}
     </section>
   )
 }

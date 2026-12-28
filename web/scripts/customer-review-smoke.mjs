@@ -116,11 +116,63 @@ try {
   await expect(panel.locator("time")).toBeVisible()
   timings.sourceMs = elapsed()
   if (process.env.TALLY_TEST_SCREENSHOT) await page.screenshot({ path: process.env.TALLY_TEST_SCREENSHOT })
+  let currentID = evidence
+  let currentValue = "月结30天"
+  if (process.env.TALLY_TEST_CORRECT === "1") {
+    stage("correct")
+    const preview = async value => {
+      await panel.getByRole("button", { name: "更正记忆" }).tap()
+      await panel.getByRole("textbox", { name: "新值" }).fill(value)
+      await panel.getByRole("button", { name: "核对更正" }).tap()
+      await expect(panel).toContainText(currentValue)
+      await expect(panel).toContainText(value)
+    }
+    const submit = panel.getByRole("button", { name: "确认更正" })
+    const route = "**/api/proxy/ai/customer-memory/correct"
+    await preview("到店刷卡")
+    if (process.env.TALLY_TEST_SCREENSHOT) await page.screenshot({ path: process.env.TALLY_TEST_SCREENSHOT + ".preview.png" })
+    const receipt = page.waitForResponse(route)
+    await submit.tap()
+    const applied = await receipt
+    expect(applied.status()).toBe(200)
+    expect(applied.headers()["cache-control"]).toContain("no-store")
+    await expect(panel).toContainText("已更正并核实")
+    currentID = (await applied.json()).evidence_id
+    currentValue = "到店刷卡"
+    expect(currentID).not.toBe(evidence)
+    await expect(panel).toContainText(currentID)
+    await expect(panel).toContainText(currentValue)
+    await sourceButton.tap()
+    await expect(panel.locator("blockquote")).toContainText(currentValue)
+    // Lose only the response to an actual committed correction. A manual
+    // read must recover it, with no second POST.
+    stage("lost-response")
+    await preview("货到付款")
+    let attempts = 0
+    let saved
+    await page.route(route, async request => {
+      attempts++
+      const response = await request.fetch({ maxRetries: 0 })
+      saved = await response.json()
+      await request.abort("failed")
+    })
+    await submit.tap()
+    await expect(panel).toContainText("更正结果未核实")
+    await expect(panel).not.toContainText(currentValue)
+    expect(saved?.status).toBe("applied")
+    await panel.getByRole("button", { name: "重新查询" }).tap()
+    currentID = saved.evidence_id
+    currentValue = "货到付款"
+    await expect(panel).toContainText(currentValue)
+    await expect(panel).toContainText(currentID)
+    expect(attempts).toBe(1)
+    await page.unroute(route)
+  }
   await page.getByRole("button", { name: "关闭", exact: true }).tap()
   await expect(panel).toHaveCount(0)
   await page.getByText("云帆商行", { exact: true }).first().click()
   await expect(panel).toBeVisible()
-  await expect(panel).not.toContainText("月结30天")
+  await expect(panel).not.toContainText(currentValue)
   await page.keyboard.press("Escape")
   await expect(panel).toHaveCount(0)
   if (mode === "recovery") {
@@ -148,6 +200,7 @@ try {
   await panel.getByRole("combobox").selectOption("payment_method")
   await panel.getByRole("button", { name: "查询" }).click()
   await expect(sourceButton).toBeVisible()
+  await expect(panel).toContainText(currentID)
   // Another client erases the fact between viewing a receipt and opening it.
   const erased = await page.request.post("/api/proxy/ai/customer-memory/forget", {
     data: { customer_id: customer, attribute: "payment_method", confirm: "all_versions" },
@@ -155,11 +208,11 @@ try {
   expect(erased.status()).toBe(200)
   await sourceButton.tap()
   await expect(panel).toContainText("记录已变更或失效")
-  await expect(panel).not.toContainText(evidence)
-  await expect(panel).not.toContainText("月结30天")
+  await expect(panel).not.toContainText(currentID)
+  await expect(panel).not.toContainText(currentValue)
   await panel.getByRole("button", { name: "重新查询" }).tap()
   await expect(panel).toContainText("暂无相关记录")
-  await expect(panel).not.toContainText(evidence)
+  await expect(panel).not.toContainText(currentID)
   console.log("REVIEW_RESULT", JSON.stringify(timings))
 } catch (error) {
   stage("failed " + error.name)

@@ -164,3 +164,21 @@ Run one mode at a time. Service workers are disabled in these browser checks. Th
 [服务不可用时重试](customer-review-retry.png) · [脚本未启动时刷新](customer-review-stalled.png)
 
 复测批次使用各自的日志文件。在 Memorus 仓库根目录执行 `python scripts/bench/tally_review.py production 20 <log> <report.json>` 汇总完整串行日志。分别替换模式、次数和路径。失败及跳过保留在总次数中，计时统计只包含完成的操作。每组至少 20 次成功才计算 p95。单一合成客户路径不能代表真实用户成功率。
+
+
+### 第 85 轮 · 已核实来源的更正 / Confirmed owner correction
+
+[手机端核对页](customer-correction-mobile.png)。查看来源后点“更正记忆”，输入新值，核对客户、属性、原值和新值。确认后仅修改当前记忆，已有订单和历史版本保留。临时草稿随原快照到期或离开窗口清除。若页面提示记录变化或结果未核实，重新查询后再决定。避免重复确认。
+
+1. 先部署支持条件更正的 Memorus，限定同一存储只有一个写入进程。先完成同门店旧值、并发、撤权、重启和删除复测。
+2. Tally 需要已启用的 AI、审计、记忆客户端、MEMORUS_REVIEW=true 与 MEMORUS_CORRECT=true。前端构建时设置 NEXT_PUBLIC_MEMORUS_REVIEW=true 和 NEXT_PUBLIC_MEMORUS_CORRECT=true。更正默认关闭，不要求启用删除。回退时关闭后端更正开关并重启，再移除前端开关，已确认的记录继续生效。
+3. 在第 84 轮生产构建测试基础上，设置 TALLY_TEST_CORRECT=1，保留 TALLY_TEST_REVIEW_MODE=production。额外检查正常确认、重读来源、提交成功但响应丢失、手动查回以及删除后的缺失状态。只在临时门店运行。后端重启测试为 TestCustomerCorrectionLive。
+
+```http
+POST /api/v1/ai/customer-memory/correct
+Content-Type: application/json
+
+{"expected_shop_id":"22222222-2222-4222-8222-222222222222","customer_id":"11111111-1111-4111-8111-111111111111","attribute":"payment_method","expected_evidence_id":"33333333-3333-4333-8333-333333333333","expected_value":"月结30天","value":"到店刷卡","confirm":"correct_current"}
+```
+
+Only a currently authorized owner can submit an explicit correction for an active buyer. The API checks AI execution and cost access. The backend sets the source to tally-ai. A changed response never includes the replacement value. An applied receipt requires a fresh ID and matching readback. The browser checks again before showing success. A 503 or lost response may follow a committed write. Never retry automatically or replay cached acknowledgements. The application audit records the actor, tenant, target, attribute, request ID and outcome without the old or new text. Membership and storage writes span separate systems. Revocation during a write can suppress the acknowledgement even if the write completed. Inspect the latest authorized state before deciding what to do.

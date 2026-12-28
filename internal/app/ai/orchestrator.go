@@ -44,9 +44,10 @@ type Orchestrator struct {
 	extractor *Extractor        // nil → drafts are not cross-checked by a second reading
 	model     string
 
-	customerReview OwnerCheck
-	customerForget bool
-	paymentHandoff bool
+	customerReview  OwnerCheck
+	customerCorrect bool
+	customerForget  bool
+	paymentHandoff  bool
 }
 
 // NewOrchestrator constructs an Orchestrator.

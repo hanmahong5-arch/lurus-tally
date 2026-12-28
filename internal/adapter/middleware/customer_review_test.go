@@ -11,7 +11,7 @@ import (
 )
 
 func TestCustomerEvidenceCannotReplay(t *testing.T) {
-	for _, path := range []string{"/api/v1/ai/customer-memory/evidence", "/api/v1/ai/customer-memory/source", "/api/v1/ai/customer-memory/verify"} {
+	for _, path := range []string{"/api/v1/ai/customer-memory/correct", "/api/v1/ai/customer-memory/evidence", "/api/v1/ai/customer-memory/source", "/api/v1/ai/customer-memory/verify"} {
 		shop := uuid.New()
 		store := newMemStore()
 		router := gin.New()

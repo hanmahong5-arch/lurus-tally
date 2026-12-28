@@ -25,7 +25,10 @@ var revisionPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 // customerInput accepts exact string fields only. Reject duplicate keys,
 // unknown scope overrides, trailing JSON and noncanonical identifiers.
 func customerInput(c *gin.Context, allowed ...string) (uuid.UUID, map[string]string, bool) {
-	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 1024))
+	return customerInputLimited(c, 1024, allowed...)
+}
+func customerInputLimited(c *gin.Context, limit int64, allowed ...string) (uuid.UUID, map[string]string, bool) {
+	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, limit))
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
 		return uuid.Nil, nil, false
 	}

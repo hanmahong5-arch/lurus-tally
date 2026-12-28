@@ -98,6 +98,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	}
 	{
 		ai.POST("/chat", h.Chat)
+		ai.POST("/customer-memory/correct", h.CorrectCustomerSlot)
 		ai.POST("/customer-memory/evidence", h.CustomerEvidence)
 		ai.POST("/customer-memory/source", h.CustomerSource)
 		ai.POST("/customer-memory/forget", h.ForgetCustomerSlot)

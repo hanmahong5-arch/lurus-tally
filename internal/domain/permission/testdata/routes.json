@@ -43,6 +43,7 @@
   "GET /api/v1/tenant/printer/status": "print.receipt",
   "PATCH /api/v1/team/members/:account_id": "team.manage",
   "POST /api/v1/ai/chat": "ai.use",
+  "POST /api/v1/ai/customer-memory/correct": "ai.execute",
   "POST /api/v1/ai/customer-memory/evidence": "ai.use",
   "POST /api/v1/ai/customer-memory/forget": "ai.execute",
   "POST /api/v1/ai/customer-memory/source": "ai.use",

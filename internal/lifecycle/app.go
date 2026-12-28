@@ -557,6 +557,9 @@ func NewApp(cfg *config.Config) (*App, error) {
 				orchestrator.WithMemory(memClient)
 				if cfg.MemoryReview {
 					orchestrator.WithCustomerReview(teamSvc.CurrentOwner)
+					if cfg.MemoryCorrect {
+						orchestrator.WithCustomerCorrect()
+					}
 				}
 				if cfg.MemoryForget {
 					orchestrator.WithCustomerForget()

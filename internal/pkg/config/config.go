@@ -95,6 +95,7 @@ type Config struct {
 	// The client joins paths by concatenation, so the base MUST include /api/v1.
 	MemoryJSONSearch bool
 	MemoryReview     bool
+	MemoryCorrect    bool
 	MemoryForget     bool
 	MemoryHandoff    bool
 	MemoryBaseURL    string // MEMORUS_BASE_URL: e.g. http://memorus-r.lurus-system.svc:8880/api/v1
@@ -200,6 +201,7 @@ func Load() (*Config, error) {
 		)
 	}
 
+	memoryReview := optional("MEMORUS_REVIEW", "false") == "true"
 	return &Config{
 		DatabaseDSN:          dbDSN,
 		RedisURL:             redisURL,
@@ -225,7 +227,8 @@ func Load() (*Config, error) {
 		AIPlanTTLSeconds:     aiPlanTTL,
 		LLMModelPricesCNY:    optional("LLM_MODEL_PRICES_CNY", ""),
 		MemoryJSONSearch:     optional("MEMORUS_JSON_SEARCH", "false") == "true",
-		MemoryReview:         optional("MEMORUS_REVIEW", "false") == "true",
+		MemoryReview:         memoryReview,
+		MemoryCorrect:        memoryReview && optional("MEMORUS_CORRECT", "false") == "true",
 		MemoryForget:         optional("MEMORUS_FORGET", "false") == "true",
 		MemoryHandoff:        optional("MEMORUS_HANDOFF", "false") == "true",
 		MemoryBaseURL:        optional("MEMORUS_BASE_URL", ""),

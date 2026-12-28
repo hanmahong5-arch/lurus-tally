@@ -40,12 +40,12 @@ func TestCustomerReviewBrowser(t *testing.T) {
 	b := &shopBuyer{shop: uuid.New(), customer: uuid.New()}
 	const actor = "00000000-0000-0000-0000-000000000002"
 	receipt, err := client.AddWithOptions(context.Background(), b.shop.String(), "青松商行约定月结30天 📆", map[string]any{
-		"subject_id": appai.CustomerSubject(b.customer), "slot": "payment_method", "slot_single": true, "slot_value": "月结30天",
+		"source": "tally-ai", "tally_tenant_id": b.shop.String(), "subject_id": appai.CustomerSubject(b.customer), "slot": "payment_method", "slot_single": true, "slot_value": "月结30天",
 	}, memorusclient.AddOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := appai.NewOrchestrator(nil, nil, nil, "").WithCustomerResolver(b).WithMemory(client).WithAudit(&forgetAudit{}).WithCustomerForget().WithCustomerReview(func(_ context.Context, shop uuid.UUID, sub string) (bool, error) {
+	o := appai.NewOrchestrator(nil, nil, nil, "").WithCustomerResolver(b).WithMemory(client).WithAudit(&forgetAudit{}).WithCustomerForget().WithCustomerCorrect().WithCustomerReview(func(_ context.Context, shop uuid.UUID, sub string) (bool, error) {
 		return shop == b.shop && sub == actor, nil
 	})
 	router := gin.New()
