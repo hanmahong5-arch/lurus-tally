@@ -17,6 +17,34 @@ TALLY_TEST_MEMORUS_SERVER=/absolute/path/to/memorus-server go test -count=1 -v .
 The live test launches three loopback processes in sequence against one temporary SQLite store. It writes a synthetic customer preference, kills and restarts the server, verifies scoped recall, other-shop and other-customer misses, pre-write history and rejected credentials, then deletes and checks absence before and after another restart. It does not measure backup erasure or answer quality.
 
 
+## 日志导入与写入并发 / Log imports and write pacing
+
+多个导入任务应共享同一客户端。用 `Config.WriteConcurrency` 限制 `Add` 和 `AddLog` 的合计在途数，默认 0 不设限。客户端排队时间用调用方的 context 控制。租户内所有产品、密钥和实例的并发仍要合计规划。这里只新增 Go 接口，未修改线上配置。
+
+追加独立事件用 `AddLog`，保存返回的 `Memory.ID`。重复提交同一内容会产生两条记录。原有 `Add` 继续返回本地回显，不提供 ID。HTTP 429 通过 `WriteRejected` 返回等待时间，先降并发再考虑有限重试。超时断连、部分提交和不可信回执会返回 `ErrWriteUnknown`，请按原账户与事件核对后再决定是否补写。两种错误均支持 `IsUnavailable`，写入不会自动重试或跟随重定向。
+
+Use one long-lived client per credential. Set `Config.WriteConcurrency` to a
+positive number (1?65535) to share a limit across `Add` and `AddLog` requests
+on that client. Zero keeps the previous unbounded behavior. This is a Go
+client setting. No production configuration is changed. Set a caller
+deadline to bound queue time. HTTP timeout starts after admission. Reads
+and deletes use their existing transport. A separate write breaker shares
+the HTTP connection pool and does not count 429s as upstream outages.
+
+Use `AddLog(ctx, userID, content, meta)` only for append-only events. It
+requires HTTP 201 and a canonical UUID in the root `id` field. Check the
+returned `Memory.ID` against the original account after restart. Repeating
+the same content creates a second row. Legacy `Add` keeps its local echo
+and empty ID. Neither method follows redirects or retries the write.
+
+Use `errors.As` with `var rejected *memorusclient.WriteRejected` for HTTP
+429. Reduce aggregate concurrency across clients sharing a tenant. Respect
+`rejected.RetryAfter` before a bounded retry. Zero also means that no usable
+delay was available. When `errors.Is(err, memorusclient.ErrWriteUnknown)`
+is true, reconcile the original account and event before retrying. Both
+errors satisfy `IsUnavailable`. No automatic replay occurs. Run
+`TestAddLogLive` using the server binary setup above.
+
 ## 付款方式复核 / Payment handoff
 
 先在 Memorus 配置按密钥绑定来源和租户的独立发送方、接收方。使用单值路由 payment_method，主体类型 partner，唯一属性 payment_method，启用 handoff，仅授权指定接收方及其当前版本号。配置示例见 [真实客户端测试](../internal/pkg/memorusclient/handoff_live_test.go)。撤回时移除接收方或递增版本号，所有实例生效后复测。不要复用旧版本号。撤回交接不会撤回普通读取权限。

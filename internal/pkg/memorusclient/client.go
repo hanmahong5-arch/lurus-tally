@@ -13,9 +13,7 @@
 package memorusclient
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -52,6 +50,8 @@ func IsUnavailable(err error) bool {
 type Config struct {
 	// JSONSearch requires a scoped POST-capable server.
 	JSONSearch bool
+	// WriteConcurrency bounds simultaneous Add and AddLog calls per client. Zero disables the cap.
+	WriteConcurrency int
 	// BaseURL is the base URL of memorus and MUST include the "/api/v1" prefix,
 	// e.g. "http://memorus.lurus-system.svc:8880/api/v1" — every call below does
 	// baseURL+"/memories", while the server nests those routes under /api/v1
@@ -77,6 +77,8 @@ type Client struct {
 	baseURL    string
 	apiKey     string
 	http       *http.Client
+	writes     *http.Client
+	slots      chan struct{}
 }
 
 // New creates a Client from cfg. Returns (nil, nil) when either BaseURL or APIKey
@@ -85,12 +87,30 @@ func New(cfg Config) (*Client, error) {
 	if cfg.BaseURL == "" || cfg.APIKey == "" {
 		return nil, nil
 	}
+	if cfg.WriteConcurrency < 0 || cfg.WriteConcurrency > 65535 {
+		return nil, errors.New("memorusclient: WriteConcurrency must be in 0..65535")
+	}
+	var slots chan struct{}
+	if cfg.WriteConcurrency > 0 {
+		slots = make(chan struct{}, cfg.WriteConcurrency)
+	}
 	warnIfBaseURLLooksPrefixless(cfg.BaseURL)
 	timeout := cfg.Timeout
 	if timeout == 0 {
 		timeout = defaultTimeout
 	}
+	// A burst of tenant 429s must not trip the circuit for reads. Keep the
+	// shared underlying HTTP connection pool and a separate write breaker.
+	writeConfig := httpx.DefaultConfig()
+	delete(writeConfig.RetryStatuses, http.StatusTooManyRequests)
+	writeConfig.MaxRetries = 0
 	return &Client{
+		slots: slots,
+		writes: &http.Client{
+			Timeout:       timeout,
+			Transport:     httpx.New(http.DefaultTransport, writeConfig),
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 		baseURL:    cfg.BaseURL,
 		jsonSearch: cfg.JSONSearch,
 		apiKey:     cfg.APIKey,
@@ -113,52 +133,6 @@ type Memory struct {
 	Metadata  map[string]any `json:"metadata,omitempty"`
 	Score     float64        `json:"score,omitempty"`
 	CreatedAt time.Time      `json:"created_at"`
-}
-
-// Add stores a new memory for userID with the given content and optional metadata.
-// On success it returns a Memory echoing the request parameters (memorus does not
-// return the full entry on POST /memories; we synthesise one from the inputs).
-func (c *Client) Add(ctx context.Context, userID string, content string, meta map[string]any) (*Memory, error) {
-	body := map[string]any{
-		"content": content,
-		"user_id": userID,
-	}
-	if len(meta) > 0 {
-		body["metadata"] = meta
-	}
-
-	data, err := json.Marshal(body)
-	if err != nil {
-		return nil, fmt.Errorf("memorusclient: marshal add request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/memories", bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("%w: create request: %s", ErrUnavailable, err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-API-Key", c.apiKey)
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrUnavailable, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if err := classifyStatus(resp.StatusCode); err != nil {
-		return nil, err
-	}
-
-	// Drain body (memorus returns {"results": {...}}) but we synthesise the Memory
-	// from input since the API does not echo the full entry back.
-	_, _ = io.Copy(io.Discard, resp.Body)
-
-	return &Memory{
-		UserID:    userID,
-		Content:   content,
-		Metadata:  meta,
-		CreatedAt: time.Now().UTC(),
-	}, nil
 }
 
 // Search runs a semantic query against memorus and returns up to limit results
