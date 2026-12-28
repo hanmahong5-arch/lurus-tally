@@ -182,3 +182,16 @@ Content-Type: application/json
 ```
 
 Only a currently authorized owner can submit an explicit correction for an active buyer. The API checks AI execution and cost access. The backend sets the source to tally-ai. A changed response never includes the replacement value. An applied receipt requires a fresh ID and matching readback. The browser checks again before showing success. A 503 or lost response may follow a committed write. Never retry automatically or replay cached acknowledgements. The application audit records the actor, tenant, target, attribute, request ID and outcome without the old or new text. Membership and storage writes span separate systems. Revocation during a write can suppress the acknowledgement even if the write completed. Inspect the latest authorized state before deciding what to do.
+
+
+### 更正后检查模型输入 / Prompt replay
+
+设置 `TALLY_TEST_MEMORUS_SERVER` 指向本机构建的 Memorus 服务程序，运行以下命令。确认输出明确显示 PASS，未配置程序时可能跳过。
+
+```sh
+go test -v -count=5 ./internal/adapter/handler/ai -run '^TestCustomerCorrectionLive$'
+```
+
+使用临时数据库。把月结30天更正为月结60天并重启，向客户上下文提出不含答案的问题。旧值必须消失，新值只出现一次。删除两个版本后再次重启，模型输入必须与原问题完全相同。默认搜索可以返回旧引文，接入方应使用当前属性视图并过滤重复的结构化命中。
+
+This test exercises the real prompt builder after correction and erasure across restarts. It checks the context supplied to a model. It does not call a model or measure answer accuracy.

@@ -186,11 +186,24 @@ func TestCustomerCorrectionLive(t *testing.T) {
 	if proof["value"] != patch.Value || proof["evidence_id"] != out["evidence_id"] {
 		t.Fatal("incorrect value after correction")
 	}
+	// Default search can still return historical matches. Exercise the real
+	// prompt builder with a query that does not itself contain either answer.
+	const query = "这位客户的付款方式是什么？"
+	prompt := func() string {
+		return appai.AugmentWithCustomerMemory(c, context.Background(), b.shop.String(), query,
+			&appai.CustomerRef{ID: b.customer, Name: "测试客户"})
+	}
+	if got := prompt(); strings.Contains(got, patch.ExpectedValue) || strings.Count(got, patch.Value) != 1 {
+		t.Fatal("corrected fact missing, duplicated or mixed with previous value in prompt")
+	}
 	erased, err := c.ForgetSlot(context.Background(), b.shop.String(), subject, "payment_method")
 	if err != nil || erased.Erased != 2 {
 		t.Fatal("did not erase both versions", err)
 	}
 	restart("after-forget")
+	if prompt() != query {
+		t.Fatal("erased fact still augmented the customer prompt")
+	}
 	changed(memorusclient.Correction{ExpectedID: out["evidence_id"], ExpectedValue: patch.Value, Value: "cash"})
 	if got := reviewRequest(t, o, b.shop, actor, team.RoleOwner, evidenceBody(b.shop, b.customer), 200); got["status"] != "missing" {
 		t.Fatal("stale write resurrected erased slot")
