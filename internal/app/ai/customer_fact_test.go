@@ -176,7 +176,7 @@ func TestRememberCustomerFact_RejectsWhatItCannotFile(t *testing.T) {
 			mc := &recordingMemory{}
 			o, _ := factOrchestrator(t, c.cands, mc)
 			var remembered bool
-			res := o.dispatch(context.Background(), uuid.New(), factCall(c.args).ToolCalls[0], &remembered)
+			res := o.dispatch(context.Background(), uuid.New(), "", factCall(c.args).ToolCalls[0], &remembered)
 			if !strings.Contains(res.Content, c.want) {
 				t.Fatalf("got %s, want %s", res.Content, c.want)
 			}
@@ -191,7 +191,7 @@ func TestRememberCustomerFact_MultiValuedSlotIsMarkedSo(t *testing.T) {
 	mc := &recordingMemory{}
 	o, _ := factOrchestrator(t, []CustomerRef{{ID: liID, Name: "李四"}}, mc)
 	var remembered bool
-	o.dispatch(context.Background(), uuid.New(),
+	o.dispatch(context.Background(), uuid.New(), "",
 		factCall(`{"customer":"李四","attribute":"allergy","value":"芒果","quote":"李四也对芒果过敏"}`).ToolCalls[0], &remembered)
 	w := mc.settled()
 	if len(w) != 1 || w[0].meta[MemorySlotSingleKey] != false || w[0].meta[MemorySlotKey] != "allergy" {
@@ -242,5 +242,32 @@ func TestAugmentWithCustomerMemory_LabelsTheSlot(t *testing.T) {
 	out := AugmentWithCustomerMemory(mc, context.Background(), "u", "接待张三要注意什么", &CustomerRef{ID: zhangID, Name: "张三"})
 	if !strings.Contains(out, "（客户 张三·付款方式）张三以后改用微信付款") {
 		t.Fatalf("slot label missing:\n%s", out)
+	}
+}
+
+func TestCustomerQuoteUsesOnlyCurrentTurn(t *testing.T) {
+	for _, tc := range []struct{ message, quote, kind string }{
+		{"📆 张三以后改用微信付款。", "张三以后改用微信付款", "turn_excerpt"},
+		{"张三用微信", "张三用微信，每月返现50元", "summary"},
+		{"张三用微信", "", "summary"},
+		{strings.Repeat("长", memoryTextMaxRunes+1), strings.Repeat("长", memoryTextMaxRunes+1), "summary"},
+	} {
+		mc := &recordingMemory{}
+		args := strings.Replace(zhangPaysWeChat, "张三以后改用微信付款", tc.quote, 1)
+		o, _ := factOrchestrator(t, []CustomerRef{{ID: zhangID, Name: "张三"}}, mc, factCall(args), llmclient.Message{Role: "assistant", Content: "已保存"})
+		_, err := o.Chat(context.Background(), ChatInput{TenantID: uuid.New(), UserMessage: tc.message, History: []llmclient.Message{{Role: "user", Content: tc.quote}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := mc.settled()
+		if len(w) != 1 || w[0].meta["tally_text_kind"] != tc.kind {
+			t.Fatalf("expected %s, got %+v", tc.kind, w)
+		}
+		if tc.kind == "turn_excerpt" && w[0].content != tc.quote {
+			t.Error("lost literal quote")
+		}
+		if tc.kind == "summary" && (!strings.HasPrefix(w[0].content, "【整理摘要】") || strings.Contains(w[0].content, "返现")) {
+			t.Error("unverified quote retained")
+		}
 	}
 }

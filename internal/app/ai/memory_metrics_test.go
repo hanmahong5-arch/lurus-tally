@@ -76,7 +76,7 @@ func TestRememberCustomerFact_FailedWriteIsCounted(t *testing.T) {
 	before := memOpCount(memOpFactWrite, "error")
 	o, _ := factOrchestrator(t, []CustomerRef{{ID: zhangID, Name: "张三"}}, brokenMemory{})
 	var remembered bool
-	o.dispatch(context.Background(), uuid.New(), factCall(zhangPaysWeChat).ToolCalls[0], &remembered)
+	o.dispatch(context.Background(), uuid.New(), "", factCall(zhangPaysWeChat).ToolCalls[0], &remembered)
 	if memOpCount(memOpFactWrite, "error") != before+1 {
 		t.Fatal("failed fact write not counted")
 	}

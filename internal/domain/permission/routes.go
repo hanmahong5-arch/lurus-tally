@@ -92,6 +92,7 @@ var RoutePerm = map[string]Perm{
 	"POST /api/v1/ai/chat":                     AIUse,
 	"POST /api/v1/ai/customer-memory/evidence": AIUse,
 	"POST /api/v1/ai/customer-memory/forget":   AIExecute,
+	"POST /api/v1/ai/customer-memory/source":   AIUse,
 	"POST /api/v1/ai/customer-memory/verify":   AIUse,
 	"GET /api/v1/ai/plans":                     AIUse,
 	"POST /api/v1/ai/plans/:plan_id/confirm":   AIExecute,

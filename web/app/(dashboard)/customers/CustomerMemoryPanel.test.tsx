@@ -146,4 +146,102 @@ describe("CustomerMemoryPanel", () => {
     expect(screen.queryByText(supported.value)).toBeNull()
     expect(screen.queryByText("内部错误详情")).toBeNull()
   })
+
+  const matched = {
+    ...supported, status: "matched", content: "📦 送到前台，谢谢", effective_from: "2026-01-30T03:30:00.123456789Z",
+  }
+
+  async function openSource(response: Response | Promise<Response>, value = supported.value) {
+    fetchMock.mockResolvedValueOnce(Response.json({ ...supported, value })).mockReturnValueOnce(response)
+    const view = render(panel)
+    select()
+    await act(async () => query())
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole("button", { name: "查看来源" }))
+    expect(screen.queryByText(supported.evidence_id)).toBeNull()
+    return view
+  }
+
+  it("requests only the expected proof, highlights a unique value and preserves the original expiry", async () => {
+    vi.useFakeTimers()
+    try {
+      fetchMock.mockResolvedValueOnce(Response.json(supported)).mockResolvedValueOnce(Response.json(matched))
+      render(panel)
+      select()
+      await act(async () => query())
+      act(() => vi.advanceTimersByTime(50_000))
+      await act(async () => { fireEvent.click(screen.getByText("查看来源")) })
+      expect(fetchMock).toHaveBeenLastCalledWith("/api/proxy/ai/customer-memory/source", expect.objectContaining({
+        method: "POST", cache: "no-store",
+        body: JSON.stringify({
+          customer_id: "c1", attribute: "delivery_address", expected_shop_id: "shop1",
+          expected_evidence_id: supported.evidence_id,
+        }),
+      }))
+      expect(fetchMock.mock.calls[1][1].headers).not.toHaveProperty("Idempotency-Key")
+      expect(screen.getByRole("blockquote")).toHaveTextContent(matched.content)
+      expect(screen.getByRole("mark")).toHaveTextContent(supported.value)
+      expect(screen.getByRole("time")).toHaveAttribute("datetime", matched.effective_from)
+      expect(screen.getByRole("time")).toHaveTextContent("11:30:00")
+      act(() => vi.advanceTimersByTime(10_000))
+      expect(screen.queryByRole("blockquote")).toBeNull()
+      expect(screen.queryByText(supported.evidence_id)).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(["20 或 20 元", "120元", "20.5元", "<b>二十元</b>"])("renders %s without misleading highlights", async (content) => {
+    await openSource(Response.json({ ...matched, content, value: "20" }), "20")
+    expect(await screen.findByRole("blockquote")).toHaveTextContent(content)
+    expect(screen.queryByRole("mark")).toBeNull()
+  })
+
+  it.each([
+    { status: "changed" },
+    { ...matched, value: "送到前台 " },
+    { ...matched, evidence_id: "8506e711-6279-4d97-b8be-a03baefc4c5e" },
+  ])("discards both snapshots on changed proof %o", async (payload) => {
+    await openSource(Response.json(payload))
+    expect(await screen.findByText(/变更或失效/)).toBeVisible()
+    expect(screen.queryByText(supported.evidence_id)).toBeNull()
+    expect(screen.queryByText(supported.value)).toBeNull()
+    expect(screen.queryByRole("blockquote")).toBeNull()
+  })
+
+  it.each([
+    { status: "changed", content: "sensitive" }, { ...matched, extra: true },
+    { ...matched, effective_from: "2026-01-30T03:30:00" }, { ...matched, effective_from: "2026-01-30T03:30Z" },
+    { ...matched, content: " " }, supported,
+  ])("rejects malformed source %o", async (payload) => {
+    await openSource(Response.json(payload))
+    expect(await screen.findByText(/暂时无法核实/)).toBeVisible()
+    expect(screen.queryByRole("blockquote")).toBeNull()
+    expect(screen.queryByText(supported.evidence_id)).toBeNull()
+  })
+
+  it("drops the proof and raw response on source access revocation", async () => {
+    await openSource(Response.json(matched, { status: 403 }))
+    expect(await screen.findByText(/店主权限/)).toBeVisible()
+    expect(screen.queryByRole("blockquote")).toBeNull()
+    expect(screen.queryByText(supported.evidence_id)).toBeNull()
+  })
+
+  it.each(["blur", "attribute", "customer", "expiry"])("rejects late source after %s", async (action) => {
+    vi.useFakeTimers()
+    try {
+      let resolve!: (response: Response) => void
+      const { rerender } = await openSource(new Promise<Response>((done) => { resolve = done }))
+      if (action === "customer") rerender(<CustomerMemoryPanel customer={{ ...customer, id: "c2" }} />)
+      if (action === "expiry") act(() => vi.advanceTimersByTime(60_000))
+      if (action === "blur") fireEvent(window, new Event("blur"))
+      if (action === "attribute") select("contact")
+      expect(fetchMock.mock.calls[1][1].signal.aborted).toBe(true)
+      await act(async () => resolve(Response.json(matched)))
+      expect(screen.queryByRole("blockquote")).toBeNull()
+      expect(screen.queryByText(supported.evidence_id)).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

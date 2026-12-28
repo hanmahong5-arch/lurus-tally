@@ -14,29 +14,58 @@ export const attributes = {
   price_terms: "价格约定",
 }
 
+const proof = {
+  value: z.string().refine((text) => text.trim().length > 0),
+  evidence_id: z.uuid().refine((id) => id !== "00000000-0000-0000-0000-000000000000"),
+}
+
 const evidence = z.union([
   z.strictObject({
     status: z.literal("supported"),
-    value: z.string().trim().min(1),
-    evidence_id: z.uuid().refine((id) => id !== "00000000-0000-0000-0000-000000000000"),
+    ...proof,
   }),
   z.strictObject({
     status: z.enum(["missing", "ended", "not_yet", "conflict", "multiple", "incomplete", "unstructured"]),
   }),
 ])
 
+const source = z.union([
+  z.strictObject({
+    status: z.literal("matched"),
+    ...proof,
+    content: z.string().refine((text) => text.trim().length > 0),
+    effective_from: z.iso.datetime({ offset: true }).refine((time) =>
+      /T\d{2}:\d{2}:\d{2}/.test(time) && Number.isFinite(Date.parse(time))),
+  }),
+  z.strictObject({ status: z.literal("changed") }),
+])
+
 export type Evidence = z.infer<typeof evidence>
+export type Supported = Extract<Evidence, { status: "supported" }>
+export type Source = z.infer<typeof source>
 
 export async function getCustomerEvidence(
   tenantId: string, customerId: string, attribute: keyof typeof attributes, signal: AbortSignal,
-): Promise<Evidence> {
-  return evidence.parse(await apiFetch<unknown>("/ai/customer-memory/evidence", {
+  expected?: Supported,
+): Promise<Evidence | Source> {
+  const route = expected ? "source" : "evidence"
+  const data = await apiFetch<unknown>("/ai/customer-memory/" + route, {
     method: "POST",
     tenantId,
-    body: JSON.stringify({ customer_id: customerId, attribute, expected_shop_id: tenantId }),
+    body: JSON.stringify({
+      customer_id: customerId, attribute, expected_shop_id: tenantId,
+      expected_evidence_id: expected?.evidence_id,
+    }),
     cache: "no-store",
     idempotencyKey: null,
     silent: true,
     signal,
-  }))
+  })
+  if (!expected) return evidence.parse(data)
+  const fresh = source.parse(data)
+  if (fresh.status === "matched" &&
+    (fresh.evidence_id !== expected.evidence_id || fresh.value !== expected.value)) {
+    return { status: "changed" }
+  }
+  return fresh
 }

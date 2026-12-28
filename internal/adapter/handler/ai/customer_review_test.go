@@ -21,6 +21,11 @@ import (
 
 func reviewRequest(t *testing.T, o *appai.Orchestrator, shop uuid.UUID, sub string, role team.Role, body string, want int) map[string]string {
 	t.Helper()
+	return reviewRoute(t, o, shop, sub, role, body, want, "evidence")
+}
+
+func reviewRoute(t *testing.T, o *appai.Orchestrator, shop uuid.UUID, sub string, role team.Role, body string, want int, path string) map[string]string {
+	t.Helper()
 	e := gin.New()
 	e.Use(func(c *gin.Context) {
 		c.Set(middleware.CtxKeyTenantID, shop)
@@ -29,7 +34,7 @@ func reviewRequest(t *testing.T, o *appai.Orchestrator, shop uuid.UUID, sub stri
 	})
 	handlerai.New(o).RegisterRoutes(e.Group("/api/v1"))
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/api/v1/ai/customer-memory/evidence", strings.NewReader(body))
+	req := httptest.NewRequest("POST", "/api/v1/ai/customer-memory/"+path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	e.ServeHTTP(w, req)
 	if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
@@ -60,6 +65,13 @@ func TestCustomerReviewGuards(t *testing.T) {
 		reviewRequest(t, o, b.shop, "owner", team.RoleOwner, payload, status)
 	}
 	check(body, 503)
+	for _, bad := range []string{body, sourceBody(body, ""), sourceBody(body, uuid.Nil.String()), sourceBody(body, "bad")} {
+		reviewRoute(t, o, b.shop, "owner", team.RoleOwner, bad, 400, "source")
+	}
+	payload := sourceBody(body, uuid.NewString())
+	reviewRoute(t, o, b.shop, "manager", team.RoleManager, payload, 403, "source")
+	reviewRoute(t, o, uuid.New(), "owner", team.RoleOwner, payload, 403, "source")
+	check(payload, 400)
 	checks := 0
 	o.WithCustomerReview(func(context.Context, uuid.UUID, string) (bool, error) { checks++; return false, nil })
 	reviewRequest(t, o, b.shop, "", team.RoleOwner, body, 401)
@@ -82,6 +94,10 @@ func TestCustomerReviewGuards(t *testing.T) {
 	check(body, 503)
 	o.WithCustomerReview(func(context.Context, uuid.UUID, string) (bool, error) { return true, nil })
 	check(evidenceBody(b.shop, uuid.New()), 404)
+}
+
+func sourceBody(body, id string) string {
+	return body[:len(body)-1] + `,"expected_evidence_id":"` + id + `"}`
 }
 
 func TestCustomerReviewLive(t *testing.T) {
@@ -112,6 +128,17 @@ func TestCustomerReviewLive(t *testing.T) {
 		}
 	}
 	missing()
+	source := func(id string, want int) map[string]string {
+		t.Helper()
+		return reviewRoute(t, o, b.shop, actor, team.RoleOwner, sourceBody(body, id), want, "source")
+	}
+	changed := func(id string) {
+		t.Helper()
+		if out := source(id, 200); len(out) != 1 || out["status"] != "changed" {
+			t.Fatal("old source exposed")
+		}
+	}
+	previous := uuid.NewString()
 	for _, value := range []string{"cash", "card"} {
 		row, err := c.AddWithOptions(context.Background(), b.shop.String(), "payment "+value, map[string]any{
 			"subject_id": appai.CustomerSubject(b.customer), "slot": "payment_method", "slot_single": true, "slot_value": value,
@@ -123,6 +150,18 @@ func TestCustomerReviewLive(t *testing.T) {
 		if len(out) != 3 || out["status"] != "supported" || out["value"] != value || out["evidence_id"] != row.ID {
 			t.Fatal("incorrect payment evidence")
 		}
+		changed(previous)
+		previous = row.ID
+		src := source(row.ID, 200)
+		if len(src) != 5 || src["status"] != "matched" || src["value"] != value || src["content"] != "payment "+value || src["evidence_id"] != row.ID || src["effective_from"] == "" {
+			t.Fatal("source not current")
+		}
+		denyAt = checks + 2
+		source(row.ID, 403)
+		if checks != denyAt {
+			t.Fatal("source not reauthorized")
+		}
+		denyAt = 0
 	}
 	denyAt = checks + 2
 	request(403)
@@ -134,4 +173,5 @@ func TestCustomerReviewLive(t *testing.T) {
 		t.Fatal("expected two versions erased")
 	}
 	missing()
+	changed(previous)
 }

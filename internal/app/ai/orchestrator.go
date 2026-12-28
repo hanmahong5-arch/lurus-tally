@@ -259,7 +259,7 @@ func (o *Orchestrator) StreamChat(ctx context.Context, in ChatInput, onChunk fun
 		messages = append(messages, choice.Message)
 
 		for _, tc := range choice.Message.ToolCalls {
-			result := o.dispatch(ctx, in.TenantID, tc, &remembered)
+			result := o.dispatch(ctx, in.TenantID, in.UserMessage, tc, &remembered)
 			if span != nil {
 				span.AttachToolCall(tc.Function.Name, tc.Function.Arguments, result.Content)
 			}

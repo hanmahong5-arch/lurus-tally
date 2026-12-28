@@ -11,6 +11,7 @@ import (
 
 type OwnerCheck func(context.Context, uuid.UUID, string) (bool, error)
 type slotReader interface {
+	SlotSource(context.Context, string, string, string, string) (*memorusclient.SlotProof, error)
 	SlotEvidence(context.Context, string, string, string) (*memorusclient.SlotProof, error)
 }
 
@@ -23,7 +24,7 @@ func (o *Orchestrator) WithCustomerReview(check OwnerCheck) *Orchestrator {
 
 // CustomerEvidence returns a single current structured assertion without model
 // generation or a fallback search. Recheck access after the network round trip.
-func (o *Orchestrator) CustomerEvidence(ctx context.Context, shop uuid.UUID, sub string, customer uuid.UUID, attribute string) (*memorusclient.SlotProof, error) {
+func (o *Orchestrator) CustomerEvidence(ctx context.Context, shop uuid.UUID, sub string, customer uuid.UUID, attribute, expectedID string) (*memorusclient.SlotProof, error) {
 	slot, ok := customerSlot(attribute)
 	if !ok || !slot.Single {
 		return nil, ErrUnknownAttribute
@@ -53,7 +54,13 @@ func (o *Orchestrator) CustomerEvidence(ctx context.Context, shop uuid.UUID, sub
 	if err := check(); err != nil {
 		return nil, err
 	}
-	proof, err := reader.SlotEvidence(ctx, shop.String(), CustomerSubject(customer), slot.ID)
+	var proof *memorusclient.SlotProof
+	var err error
+	if expectedID != "" {
+		proof, err = reader.SlotSource(ctx, shop.String(), CustomerSubject(customer), slot.ID, expectedID)
+	} else {
+		proof, err = reader.SlotEvidence(ctx, shop.String(), CustomerSubject(customer), slot.ID)
+	}
 	if err != nil || proof == nil {
 		return nil, memorusclient.ErrUnavailable
 	}

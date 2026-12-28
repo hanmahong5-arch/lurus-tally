@@ -108,3 +108,24 @@ go test -v -count=1 ./internal/adapter/handler/ai -run '^TestCustomerReviewBrows
 ```
 
 Require PASS for the named test. Missing opt-in or server path skips it. Optionally set TALLY_TEST_SCREENSHOT to a writable PNG path. The test uses local dev sign-in, the real Next proxy, Gin handlers and an ephemeral SQLite service. It checks the evidence ID, no-store, touch dismissal, customer switching, keyboard dismissal and a fresh read after erasing the synthetic slot through the API. Shop membership, customer directory and audit storage are fixtures. Test real SSO, PostgreSQL, live role changes and device behavior separately before enabling a pilot.
+
+
+### 第 83 轮 · 核对来源 / Source inspection
+
+先部署支持 `GET /api/v1/objects/{subject_id}/slots/{slot}/source` 的 Memorus，再升级 Tally 后端和前端。沿用两项 REVIEW 开关。旧服务不支持时显示暂时无法核实，禁止回退到全文搜索。先用合成客户完成上述浏览器复测，再用真实身份系统验证撤权。回滚时先关闭后端开关。
+
+店主点“查看来源”，界面重新核对门店、客户、属性、证据编号和当前值，展示[记忆原文及生效时间](customer-source-mobile.png)。生效时间以北京时间显示，未明确指定时使用记录创建时间。文字中只有一处匹配且不构成明显的局部数字时才高亮。重复值或写法不同时阅读完整段落。高亮只表示文字匹配，仍需核对单位、否定词和适用对象。
+
+新写入的客户事实只在模型摘录去除首尾空白后能匹配当前用户消息且不超过 500 个字符时保留摘录，标记 `tally_text_kind=turn_excerpt`。其他情况生成带“【整理摘要】”前缀的属性摘要，标记 `summary`。该检查不判断模型提取的值是否正确。历史内容未回填。展示的是保存的记忆文本，可能经过整理，不能当作客户逐字原话、付款凭据或完整聊天记录。其他属性的摘录也可能提及同一信息，单属性删除不会自动涂改这些摘录。
+
+```http
+POST /api/v1/ai/customer-memory/source
+Content-Type: application/json
+
+{"customer_id":"11111111-1111-4111-8111-111111111111","attribute":"payment_method","expected_shop_id":"22222222-2222-4222-8222-222222222222","expected_evidence_id":"33333333-3333-4333-8333-333333333333"}
+```
+
+A matched response contains exactly status, evidence_id, value, content and effective_from. A changed response contains only status. A correction, removal or conflict invalidates the previous receipt. The panel drops stale results on errors or changes and retains the original one-minute expiry across source requests. The check cannot prevent a concurrent removal after the last read. The web test uses a synthetic stored excerpt, verifies a single highlight and checks a deletion between the initial lookup and opening its source.
+
+
+**测试边界**　Next 开发模式首次按需编译时曾间歇出现页面外框已显示、客户列表未发请求。脚本现在先请求一次页面完成编译，再进行浏览器导航，不自动重试交互。连续 4 次通过只覆盖预编译后的开发路由。上线前需在预发布环境使用实际 SSO 和生产静态资源单独验证首次访问。设置截图路径时，失败截图会保存在同路径追加 `.failure.png` 的文件中。

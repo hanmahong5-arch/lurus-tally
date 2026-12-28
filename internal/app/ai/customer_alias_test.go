@@ -143,7 +143,7 @@ func TestRememberCustomerFact_AliasIsMarked(t *testing.T) {
 	reg := NewRegistry(&cxProductRepo{}, &cxStockRepo{}, &aliasRepo{all: []CustomerRef{{ID: liID, Name: "李四"}}}, &cxExchangeRepo{})
 	o := NewOrchestrator(nil, reg, newCxPlanStore(), "m").WithMemory(mc)
 	var remembered bool
-	res := o.dispatch(context.Background(), uuid.New(),
+	res := o.dispatch(context.Background(), uuid.New(), "",
 		factCall(`{"customer":"老李","attribute":"taste","value":"少糖","quote":"老李要少糖"}`).ToolCalls[0], &remembered)
 	w := mc.settled()
 	if len(w) != 1 || w[0].meta[MemoryAttributionKey] != AttributionAlias || w[0].meta[MemoryAliasKey] != "老李" {

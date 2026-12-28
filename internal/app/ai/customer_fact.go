@@ -87,7 +87,7 @@ func (o *Orchestrator) toolDefs() []llmclient.Tool {
 
 // dispatch runs one tool call. remember_customer_fact is handled here and
 // sets *remembered; every other tool goes to the Registry.
-func (o *Orchestrator) dispatch(ctx context.Context, tenantID uuid.UUID, tc llmclient.ToolCall, remembered *bool) DispatchResult {
+func (o *Orchestrator) dispatch(ctx context.Context, tenantID uuid.UUID, userMessage string, tc llmclient.ToolCall, remembered *bool) DispatchResult {
 	if tc.Function.Name == recallAsOfTool && o.memory != nil {
 		content, err := o.recallCustomerFactsAsOf(ctx, tenantID, tc.Function.Arguments)
 		if err != nil {
@@ -99,7 +99,7 @@ func (o *Orchestrator) dispatch(ctx context.Context, tenantID uuid.UUID, tc llmc
 		return o.registry.Dispatch(ctx, tenantID, tc)
 	}
 	*remembered = true
-	content, err := o.rememberCustomerFact(ctx, tenantID, tc.Function.Arguments)
+	content, err := o.rememberCustomerFact(ctx, tenantID, userMessage, tc.Function.Arguments)
 	if err != nil {
 		content = jsonError(err.Error())
 	}
@@ -109,7 +109,7 @@ func (o *Orchestrator) dispatch(ctx context.Context, tenantID uuid.UUID, tc llmc
 // rememberCustomerFact resolves the customer and writes the fact, in the
 // request: the model confirms "记住了" from this result, so it must be real.
 // An unknown or ambiguous customer is not written.
-func (o *Orchestrator) rememberCustomerFact(ctx context.Context, tenantID uuid.UUID, argsJSON string) (string, error) {
+func (o *Orchestrator) rememberCustomerFact(ctx context.Context, tenantID uuid.UUID, userMessage, argsJSON string) (string, error) {
 	var args rememberCustomerFactArgs
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return "", fmt.Errorf("%s: invalid args: %w", rememberCustomerFactTool, err)
@@ -124,8 +124,13 @@ func (o *Orchestrator) rememberCustomerFact(ctx context.Context, tenantID uuid.U
 		return "", fmt.Errorf("%s: unknown attribute %q", rememberCustomerFactTool, args.Attribute)
 	}
 	text := strings.TrimSpace(args.Quote)
-	if text == "" {
-		text = name + " " + slot.Label + ":" + value
+	// A model can paraphrase or quote recalled history. Only keep a bounded
+	// literal excerpt from this unaugmented turn. This checks occurrence,
+	// not whether the normalized value or customer attribution is correct.
+	kind := "turn_excerpt"
+	if text == "" || len([]rune(text)) > memoryTextMaxRunes || !strings.Contains(userMessage, text) {
+		kind = "summary"
+		text = "【整理摘要】" + name + " " + slot.Label + ":" + value
 	}
 	if r := []rune(text); len(r) > memoryTextMaxRunes {
 		text = string(r[:memoryTextMaxRunes])
@@ -149,6 +154,7 @@ func (o *Orchestrator) rememberCustomerFact(ctx context.Context, tenantID uuid.U
 	c := res.Customer
 
 	meta := markAliasAttribution(MemoryWriteMeta(tenantID, c), res.ResolvedFrom)
+	meta["tally_text_kind"] = kind
 	meta[MemorySlotKey] = slot.ID
 	meta[MemorySlotSingleKey] = slot.Single
 	meta[MemorySlotValueKey] = value

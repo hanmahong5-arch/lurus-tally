@@ -45,6 +45,7 @@
   "POST /api/v1/ai/chat": "ai.use",
   "POST /api/v1/ai/customer-memory/evidence": "ai.use",
   "POST /api/v1/ai/customer-memory/forget": "ai.execute",
+  "POST /api/v1/ai/customer-memory/source": "ai.use",
   "POST /api/v1/ai/customer-memory/verify": "ai.use",
   "POST /api/v1/ai/plans/:plan_id/cancel": "ai.execute",
   "POST /api/v1/ai/plans/:plan_id/confirm": "ai.execute",

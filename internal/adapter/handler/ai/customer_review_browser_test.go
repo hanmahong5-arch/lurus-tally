@@ -35,7 +35,7 @@ func TestCustomerReviewBrowser(t *testing.T) {
 	}
 	b := &shopBuyer{shop: uuid.New(), customer: uuid.New()}
 	const actor = "00000000-0000-0000-0000-000000000002"
-	receipt, err := client.AddWithOptions(context.Background(), b.shop.String(), "payment monthly", map[string]any{
+	receipt, err := client.AddWithOptions(context.Background(), b.shop.String(), "青松商行约定月结30天 📆", map[string]any{
 		"subject_id": appai.CustomerSubject(b.customer), "slot": "payment_method", "slot_single": true, "slot_value": "月结30天",
 	}, memorusclient.AddOptions{})
 	if err != nil {

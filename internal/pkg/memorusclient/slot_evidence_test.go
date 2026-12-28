@@ -124,6 +124,12 @@ func TestSlotEvidenceLive(t *testing.T) {
 	check(other, missing)
 	second := write(other, "voucher")
 	check(shop, first)
+	for _, scope := range []struct{ shop, subject, slot string }{{other, subject, slot}, {shop, "partner:" + uuid.NewString(), slot}, {shop, subject, "contact"}} {
+		got, err := c.SlotSource(ctx, scope.shop, scope.subject, scope.slot, first.EvidenceID)
+		if err != nil || got == nil || *got != (SlotProof{Status: "changed"}) {
+			t.Fatal("source escaped scope or unavailable", err)
+		}
+	}
 	check(other, second)
 	result, err := c.ForgetSlot(ctx, shop, subject, slot)
 	if err != nil || result == nil || result.Erased != 1 {
@@ -131,4 +137,24 @@ func TestSlotEvidenceLive(t *testing.T) {
 	}
 	check(shop, missing)
 	check(other, second)
+}
+
+func TestSourceWire(t *testing.T) {
+	const good = `{"status":"matched","value":"30天","content":"月结30天📆","effective_from":"2026-05-01T00:00:00Z","evidence_id":"` + proofOne + `"}`
+	for _, raw := range []string{good, slotSupported, `{"status":"changed","content":"private"}`, strings.Replace(good, proofOne, uuid.NewString(), 1), strings.Replace(good, "2026", "x", 1), strings.Replace(good, "月结30天📆", " ", 1), good + "{}", strings.Replace(good, "{", `{"value":"private",`, 1)} {
+		c := newHandoffTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.RequestURI() != "/api/v1/objects/partner:abc/slots/payment_method/source?expected_evidence_id="+proofOne+"&user_id=a%2Bb" || r.Header.Get("X-API-Key") != "test-key" {
+				t.Error("unexpected source request")
+			}
+			_, _ = io.WriteString(w, raw)
+		})
+		got, err := c.SlotSource(context.Background(), "a+b", "partner:abc", "payment_method", proofOne)
+		if raw == good {
+			if err != nil || got == nil || got.Content != "月结30天📆" {
+				t.Fatal("valid source rejected", err)
+			}
+		} else if got != nil || err != ErrUnavailable {
+			t.Fatal("accepted invalid source")
+		}
+	}
 }
