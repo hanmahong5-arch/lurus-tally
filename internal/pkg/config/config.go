@@ -98,6 +98,7 @@ type Config struct {
 	MemoryCorrect    bool
 	MemoryForget     bool
 	MemoryHandoff    bool
+	MemoryInbox      bool
 	MemoryBaseURL    string // MEMORUS_BASE_URL: e.g. http://memorus-r.lurus-system.svc:8880/api/v1
 	MemoryAPIKey     string // MEMORUS_API_KEY: X-API-Key header value
 
@@ -230,6 +231,7 @@ func Load() (*Config, error) {
 		MemoryReview:         memoryReview,
 		MemoryCorrect:        memoryReview && optional("MEMORUS_CORRECT", "false") == "true",
 		MemoryForget:         optional("MEMORUS_FORGET", "false") == "true",
+		MemoryInbox:          optional("MEMORUS_INBOX", "false") == "true",
 		MemoryHandoff:        optional("MEMORUS_HANDOFF", "false") == "true",
 		MemoryBaseURL:        optional("MEMORUS_BASE_URL", ""),
 		MemoryAPIKey:         optional("MEMORUS_API_KEY", ""),

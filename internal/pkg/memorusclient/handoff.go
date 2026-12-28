@@ -51,14 +51,18 @@ func validHandoffIDs(ids []string) bool {
 	return true
 }
 
+func validHandoffLabel(label string) bool {
+	return utf8.ValidString(label) && label != "" && label != "unbound" &&
+		strings.TrimSpace(label) == label && utf8.RuneCountInString(label) <= 64 &&
+		strings.IndexFunc(label, unicode.IsControl) < 0
+}
+
 // IssueHandoff targets an authenticated recipient label using a current proof.
 func (c *Client) IssueHandoff(ctx context.Context, userID, subject, route, recipient string, ids []string) (string, error) {
-	if !validHandoffIDs(ids) || !utf8.ValidString(recipient) || recipient == "" || recipient == "unbound" ||
-		strings.TrimSpace(recipient) != recipient || utf8.RuneCountInString(recipient) > 64 ||
-		strings.IndexFunc(recipient, unicode.IsControl) >= 0 {
+	if !validHandoffIDs(ids) || !validHandoffLabel(recipient) {
 		return "", ErrUnavailable
 	}
-	fields, err := c.handoff(ctx, userID, subject, route, map[string]any{"action": "issue", "recipient": recipient, "evidence_ids": ids}, "issued")
+	fields, err := c.handoff(ctx, userID, subject, route, "handoff", map[string]any{"action": "issue", "recipient": recipient, "evidence_ids": ids}, "issued")
 	if err != nil {
 		return "", err
 	}
@@ -74,7 +78,19 @@ func (c *Client) VerifyHandoff(ctx context.Context, userID, subject, route, revi
 	if !handoffRevision.MatchString(revision) {
 		return nil, ErrUnavailable
 	}
-	fields, err := c.handoff(ctx, userID, subject, route, map[string]any{"action": "verify", "revision": revision}, "supported")
+	return verifiedHandoff(c.handoff(ctx, userID, subject, route, "handoff", map[string]any{"action": "verify", "revision": revision}, "supported"))
+}
+
+// ClaimHandoff consumes a pending offer once. The recipient comes from the
+// client's API key. A lost response requires a fresh offer, never a retry.
+func (c *Client) ClaimHandoff(ctx context.Context, userID, subjectID, route, issuer string) (*VerifiedHandoff, error) {
+	if !validHandoffLabel(issuer) {
+		return nil, ErrUnavailable
+	}
+	return verifiedHandoff(c.handoff(ctx, userID, subjectID, route, "inbox", map[string]any{"action": "claim", "issuer": issuer}, "supported"))
+}
+
+func verifiedHandoff(fields map[string]json.RawMessage, err error) (*VerifiedHandoff, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +102,7 @@ func (c *Client) VerifyHandoff(ctx context.Context, userID, subject, route, revi
 	return &result, nil
 }
 
-func (c *Client) handoff(ctx context.Context, userID, subject, route string, input map[string]any, expected string) (map[string]json.RawMessage, error) {
+func (c *Client) handoff(ctx context.Context, userID, subject, route, endpoint string, input map[string]any, expected string) (map[string]json.RawMessage, error) {
 	if !utf8.ValidString(userID) || strings.TrimSpace(userID) == "" || subject == "." || subject == ".." ||
 		!handoffSubject.MatchString(subject) || !handoffRoute.MatchString(route) {
 		return nil, ErrUnavailable
@@ -96,7 +112,7 @@ func (c *Client) handoff(ctx context.Context, userID, subject, route string, inp
 	if err != nil {
 		return nil, ErrUnavailable
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.baseURL, "/")+"/objects/"+subject+"/handoff", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.baseURL, "/")+"/objects/"+subject+"/"+endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, ErrUnavailable
 	}

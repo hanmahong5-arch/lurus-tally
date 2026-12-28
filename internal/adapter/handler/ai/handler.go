@@ -103,6 +103,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 		ai.POST("/customer-memory/source", h.CustomerSource)
 		ai.POST("/customer-memory/forget", h.ForgetCustomerSlot)
 		ai.POST("/customer-memory/verify", h.VerifyPaymentHandoff)
+		ai.POST("/customer-memory/claim", h.ClaimPaymentHandoff)
 		ai.GET("/plans", h.ListPlans)
 		ai.POST("/plans/:plan_id/confirm", h.ConfirmPlan)
 		ai.POST("/plans/:plan_id/cancel", h.CancelPlan)

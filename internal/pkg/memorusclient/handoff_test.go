@@ -65,6 +65,26 @@ func TestHandoffWireContract(t *testing.T) {
 	}
 }
 
+func TestClaimHandoffWireContract(t *testing.T) {
+	var calls atomic.Int32
+	c := newHandoffTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != "POST" || r.URL.RequestURI() != "/api/v1/objects/partner:abc/inbox" ||
+			r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-API-Key") != "test-key" {
+			t.Error("wrong claim endpoint or headers")
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || string(raw) != `{"action":"claim","issuer":"forge","route":"payment_method","user_id":"shop"}` {
+			t.Error("unexpected claim fields")
+		}
+		fmt.Fprintf(w, `{"status":"supported","value":"monthly","evidence_ids":["%s"]}`, proofOne)
+	})
+	got, err := c.ClaimHandoff(context.Background(), "shop", "partner:abc", "payment_method", "forge")
+	if err != nil || !reflect.DeepEqual(got, &VerifiedHandoff{"monthly", []string{proofOne}}) || calls.Load() != 1 {
+		t.Fatal("expected a single verified claim")
+	}
+}
+
 func TestHandoffResponseFailure(t *testing.T) {
 	revision := strings.Repeat("a", 64)
 	good := `{"status":"supported","value":"private","evidence_ids":["` + proofOne + `"]}`
@@ -116,7 +136,11 @@ func TestHandoffResponseFailure(t *testing.T) {
 			if verified != nil || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private") {
 				t.Fatalf("verify %v %v", verified, err)
 			}
-			if calls.Load() != 2 {
+			claimed, err := c.ClaimHandoff(ctx, "shop", "partner:abc", "payment_method", "forge")
+			if claimed != nil || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private") {
+				t.Fatal("claim did not fail closed")
+			}
+			if calls.Load() != 3 {
 				t.Fatal("unexpected retries or redirects")
 			}
 		})
@@ -127,6 +151,9 @@ func TestHandoffInvalidRequestNeverSent(t *testing.T) {
 	c := newHandoffTestClient(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected request") })
 	ctx := context.Background()
 	for _, label := range []string{"", " ", "unbound", " forge", "x\ny", strings.Repeat("x", 65)} {
+		if got, err := c.ClaimHandoff(ctx, "shop", "partner:abc", "city", label); got != nil || !IsUnavailable(err) {
+			t.Error("invalid issuer accepted")
+		}
 		if _, err := c.IssueHandoff(ctx, "shop", "partner:abc", "city", label, []string{proofOne}); !IsUnavailable(err) {
 			t.Error(label)
 		}

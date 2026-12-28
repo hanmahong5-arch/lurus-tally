@@ -56,6 +56,29 @@ describe("CustomerMemoryPanel payment handoff", () => {
     vi.unstubAllGlobals()
   })
 
+  it("never claims on open or while a manual code is present", () => {
+    vi.stubEnv("NEXT_PUBLIC_MEMORUS_INBOX", "true")
+    openHandoff()
+    enter(revision)
+    expect(screen.getByRole("button", { name: /领取并核验/ })).toBeDisabled()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("claims only once on response loss and clears previous proof", async () => {
+    vi.stubEnv("NEXT_PUBLIC_MEMORUS_INBOX", "true")
+    fetchMock.mockResolvedValueOnce(Response.json(supported)).mockRejectedValueOnce(new Error("offline"))
+    openHandoff()
+    const claim = screen.getByRole("button", { name: /领取并核验/ })
+    fireEvent.click(claim)
+    await screen.findByText(receipt)
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/proxy/ai/customer-memory/claim")
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ customer_id: customer.id })
+    fireEvent.click(claim)
+    await screen.findByText(/未能确认领取结果/)
+    expectNoProof()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it.each(["review off", "handoff off", "loading", "manager", "other shop", "missing user"])(
     "does not offer verification for %s", (condition) => {
       if (condition === "review off") vi.stubEnv("NEXT_PUBLIC_MEMORUS_REVIEW", "false")

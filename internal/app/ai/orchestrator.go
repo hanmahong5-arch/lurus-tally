@@ -48,6 +48,7 @@ type Orchestrator struct {
 	customerCorrect bool
 	customerForget  bool
 	paymentHandoff  bool
+	paymentInbox    bool
 }
 
 // NewOrchestrator constructs an Orchestrator.

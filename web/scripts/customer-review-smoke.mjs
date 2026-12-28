@@ -133,6 +133,31 @@ try {
         .some(text => text.includes(token)), revision)).toBe(false)
     await panel.getByRole("button", { name: "返回查询" }).tap()
   }
+  if (process.env.TALLY_TEST_INBOX === "1") {
+    stage("claim")
+    await panel.getByRole("button", { name: "核验交接" }).tap()
+    const claim = panel.getByRole("button", { name: "领取并核验 Forge 交接" })
+    for (const firstClaim of [true, false]) {
+      const response = page.waitForResponse("**/api/proxy/ai/customer-memory/claim")
+      const start = performance.now()
+      await claim.tap()
+      const result = await response
+      expect(result.status()).toBe(200)
+      expect(result.headers()["cache-control"]).toContain("no-store")
+      expect(result.request().postDataJSON()).toEqual({ customer_id: customer })
+      if (firstClaim) {
+        await expect(panel).toContainText("月结30天")
+        await expect(panel).toContainText(evidence)
+        timings.claimMs = Math.round(performance.now() - start)
+        expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      } else {
+        await expect(panel).toContainText("暂无可领取的交接")
+        await expect(panel).not.toContainText(evidence)
+        await expect(panel).not.toContainText("月结30天")
+      }
+    }
+    await panel.getByRole("button", { name: "返回查询" }).tap()
+  }
   await verifyHandoff("handoffMs")
   await attribute.selectOption("payment_method")
   stage("evidence")

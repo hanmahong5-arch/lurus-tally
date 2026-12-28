@@ -36,6 +36,9 @@ func TestCustomerReviewBrowser(t *testing.T) {
 	operator := rand.Text()
 	key, forgeKey, extra := operator, "", ""
 	forgeRoot := os.Getenv("TALLY_TEST_FORGE_ROOT")
+	if os.Getenv("TALLY_TEST_INBOX") == "1" && forgeRoot == "" {
+		t.Fatal("inbox requires TALLY_TEST_FORGE_ROOT")
+	}
 	if forgeRoot != "" {
 		key, forgeKey = rand.Text(), rand.Text()
 		extra = fmt.Sprintf(`
@@ -80,6 +83,9 @@ bind_source_to_key=true
 	if forgeRoot != "" {
 		revision = issueBrowserHandoff(t, forgeRoot, base, forgeKey, b.shop, b.customer, receipt.ID)
 		o.WithPaymentHandoff()
+		if os.Getenv("TALLY_TEST_INBOX") == "1" {
+			o.WithPaymentInbox()
+		}
 	}
 	router := gin.New()
 	api := router.Group("/api/v1")
@@ -148,7 +154,7 @@ bind_source_to_key=true
 		nodeEnv, devProvider = "production", "false"
 	}
 	cmd.Env = append(os.Environ(), "BACKEND_URL="+server.URL, "AUTH_SECRET="+rand.Text(), "AUTH_TRUST_HOST=true", "AUTH_DEV_PROVIDER="+devProvider, "NEXT_TELEMETRY_DISABLED=1", "NODE_ENV="+nodeEnv, "NEXT_PUBLIC_MEMORUS_REVIEW=true", "TALLY_TEST_REVIEW_MODE="+mode)
-	cmd.Env = append(cmd.Env, "TALLY_TEST_HANDOFF_REVISION="+revision, fmt.Sprintf("NEXT_PUBLIC_MEMORUS_HANDOFF=%t", revision != ""))
+	cmd.Env = append(cmd.Env, fmt.Sprintf("NEXT_PUBLIC_MEMORUS_INBOX=%t", os.Getenv("TALLY_TEST_INBOX") == "1"), "TALLY_TEST_HANDOFF_REVISION="+revision, fmt.Sprintf("NEXT_PUBLIC_MEMORUS_HANDOFF=%t", revision != ""))
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -220,6 +226,10 @@ client = memorus_client.MemorusClient(url, key, tally_handoff=True)
 result = asyncio.run(client.issue_tally_payment_handoff(UUID(shop), UUID(customer), UUID(evidence)))
 if result.status != "issued":
     raise SystemExit(2)
+if os.getenv("TALLY_TEST_INBOX") == "1":
+    offered = asyncio.run(client.offer_tally_payment_handoff(UUID(shop), UUID(customer), UUID(evidence)))
+    if offered.status != "offered" or offered.revision is not None:
+        raise SystemExit(3)
 sys.stdout.write(result.revision)
 `)
 	cmd.Dir = t.TempDir()

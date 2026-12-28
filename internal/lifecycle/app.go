@@ -566,6 +566,9 @@ func NewApp(cfg *config.Config) (*App, error) {
 				}
 				if cfg.MemoryHandoff {
 					orchestrator.WithPaymentHandoff()
+					if cfg.MemoryInbox {
+						orchestrator.WithPaymentInbox()
+					}
 				}
 				l.Info("memorus memory enabled",
 					slog.String("memorus_url", cfg.MemoryBaseURL))

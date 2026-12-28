@@ -22,9 +22,36 @@ func (o *Orchestrator) WithPaymentHandoff() *Orchestrator {
 
 // VerifyPaymentHandoff never invokes retrieval or the model.
 func (o *Orchestrator) VerifyPaymentHandoff(ctx context.Context, shop, customer uuid.UUID, revision string) (*memorusclient.VerifiedHandoff, error) {
-	verifier, canVerify := o.memory.(paymentVerifier)
+	verifier, ok := o.memory.(paymentVerifier)
+	if !ok {
+		return nil, memorusclient.ErrUnavailable
+	}
+	return o.readPayment(ctx, shop, customer, verifier.VerifyHandoff, revision)
+}
+
+type paymentClaimer interface {
+	ClaimHandoff(context.Context, string, string, string, string) (*memorusclient.VerifiedHandoff, error)
+}
+
+func (o *Orchestrator) WithPaymentInbox() *Orchestrator {
+	o.paymentInbox = true
+	return o
+}
+
+// ClaimPaymentHandoff accepts only the server-selected Forge source.
+func (o *Orchestrator) ClaimPaymentHandoff(ctx context.Context, shop, customer uuid.UUID) (*memorusclient.VerifiedHandoff, error) {
+	client, ok := o.memory.(paymentClaimer)
+	if !ok || !o.paymentInbox {
+		return nil, memorusclient.ErrUnavailable
+	}
+	return o.readPayment(ctx, shop, customer, client.ClaimHandoff, "forge")
+}
+
+type paymentRead func(context.Context, string, string, string, string) (*memorusclient.VerifiedHandoff, error)
+
+func (o *Orchestrator) readPayment(ctx context.Context, shop, customer uuid.UUID, read paymentRead, arg string) (*memorusclient.VerifiedHandoff, error) {
 	lookup, canLookup := o.customers.(activeCustomerLookup)
-	if !o.paymentHandoff || !canVerify || !canLookup || costHidden(ctx) || shop == uuid.Nil || customer == uuid.Nil {
+	if !o.paymentHandoff || !canLookup || costHidden(ctx) || shop == uuid.Nil || customer == uuid.Nil {
 		return nil, memorusclient.ErrUnavailable
 	}
 	active, err := lookup.ActiveCustomer(ctx, shop, customer)
@@ -34,7 +61,7 @@ func (o *Orchestrator) VerifyPaymentHandoff(ctx context.Context, shop, customer 
 	if !active {
 		return nil, memorusclient.ErrStaleHandoff
 	}
-	proof, err := verifier.VerifyHandoff(ctx, shop.String(), CustomerSubject(customer), "payment_method", revision)
+	proof, err := read(ctx, shop.String(), CustomerSubject(customer), "payment_method", arg)
 	if err != nil {
 		return nil, err
 	}

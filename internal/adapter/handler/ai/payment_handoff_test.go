@@ -157,3 +157,47 @@ bind_source_to_key=true
 		t.Fatal(err)
 	}
 }
+
+func TestClaimRequiresOwnerScopeAndExplicitOptIn(t *testing.T) {
+	b := &shopBuyer{shop: uuid.New(), customer: uuid.New()}
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unexpected claim") }))
+	defer srv.Close()
+	client, err := memorusclient.New(memorusclient.Config{BaseURL: srv.URL + "/api/v1", APIKey: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"customer_id":"%s"}`, b.customer)
+	for _, tc := range []struct {
+		name    string
+		role    team.Role
+		enabled bool
+		payload string
+		status  int
+	}{
+		{"disabled", team.RoleOwner, false, body, 503},
+		{"clerk", team.RoleClerk, true, body, 403},
+		{"override", team.RoleOwner, true, strings.TrimSuffix(body, "}") + `,"issuer":"other"}`, 400},
+		{"duplicate", team.RoleOwner, true, strings.TrimSuffix(body, "}") + "," + body[1:], 400},
+		{"inactive", team.RoleOwner, true, fmt.Sprintf(`{"customer_id":"%s"}`, uuid.New()), 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := appai.NewOrchestrator(nil, nil, nil, "").WithCustomerResolver(b).WithMemory(client).WithPaymentHandoff()
+			if tc.enabled {
+				o.WithPaymentInbox()
+			}
+			e := gin.New()
+			e.Use(func(c *gin.Context) {
+				c.Set(middleware.CtxKeyTenantID, b.shop)
+				c.Set(middleware.CtxKeyShopRole, tc.role)
+			})
+			handlerai.New(o).RegisterRoutes(e.Group("/api/v1"))
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest("POST", "/api/v1/ai/customer-memory/claim", strings.NewReader(tc.payload))
+			req.Header.Set("Content-Type", "application/json")
+			e.ServeHTTP(w, req)
+			if w.Code != tc.status || w.Header().Get("Cache-Control") != "no-store" || (w.Code == 200 && w.Body.String() != `{"status":"stale"}`) {
+				t.Fatalf("unexpected result %d", w.Code)
+			}
+		})
+	}
+}

@@ -133,16 +133,19 @@ export function validRevision(value: string) {
 }
 
 export async function verifyPaymentHandoff(
-  tenantId: string, customerId: string, revision: string, signal: AbortSignal,
+  tenantId: string, customerId: string, revision: string | null, signal: AbortSignal,
 ): Promise<Supported | { status: "stale" }> {
-  if (process.env.NEXT_PUBLIC_MEMORUS_HANDOFF !== "true" || !validRevision(revision)) {
+  // Only an explicit null selects the single-use flow. Empty codes stay invalid.
+  const claim = revision === null
+  if (process.env.NEXT_PUBLIC_MEMORUS_HANDOFF !== "true" ||
+    (claim ? process.env.NEXT_PUBLIC_MEMORUS_INBOX !== "true" : !validRevision(revision))) {
     throw new Error("Invalid handoff")
   }
   signal.throwIfAborted()
-  const data = await apiFetch<unknown>("/ai/customer-memory/verify", {
+  const data = await apiFetch<unknown>(claim ? "/ai/customer-memory/claim" : "/ai/customer-memory/verify", {
     method: "POST",
     tenantId,
-    body: JSON.stringify({ customer_id: customerId, revision }),
+    body: JSON.stringify(claim ? { customer_id: customerId } : { customer_id: customerId, revision }),
     cache: "no-store",
     idempotencyKey: null,
     silent: true,

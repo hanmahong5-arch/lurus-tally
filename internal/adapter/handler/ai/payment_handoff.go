@@ -54,6 +54,18 @@ func customerInputLimited(c *gin.Context, limit int64, allowed ...string) (uuid.
 
 // VerifyPaymentHandoff validates a current receipt without exposing its revision.
 func (h *Handler) VerifyPaymentHandoff(c *gin.Context) {
+	h.paymentRead(c, false)
+}
+
+func (h *Handler) ClaimPaymentHandoff(c *gin.Context) {
+	h.paymentRead(c, true)
+}
+
+type paymentClaimer interface {
+	ClaimPaymentHandoff(context.Context, uuid.UUID, uuid.UUID) (*memorusclient.VerifiedHandoff, error)
+}
+
+func (h *Handler) paymentRead(c *gin.Context, claim bool) {
 	c.Header("Cache-Control", "no-store")
 	shop := middleware.GetTenantID(c)
 	if shop == uuid.Nil {
@@ -65,18 +77,33 @@ func (h *Handler) VerifyPaymentHandoff(c *gin.Context) {
 		c.Status(http.StatusForbidden)
 		return
 	}
-	customer, fields, ok := customerInput(c, "customer_id", "revision")
+	allowed := []string{"customer_id"}
+	if !claim {
+		allowed = append(allowed, "revision")
+	}
+	customer, fields, ok := customerInput(c, allowed...)
 	rev := fields["revision"]
-	if !ok || !revisionPattern.MatchString(rev) {
+	if !ok || (!claim && !revisionPattern.MatchString(rev)) {
 		c.Status(http.StatusBadRequest)
 		return
 	}
-	v, ok := h.orchestrator.(paymentVerifier)
-	if !ok {
-		c.Status(http.StatusServiceUnavailable)
-		return
+	var proof *memorusclient.VerifiedHandoff
+	var err error
+	if claim {
+		v, ok := h.orchestrator.(paymentClaimer)
+		if !ok {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		proof, err = v.ClaimPaymentHandoff(c.Request.Context(), shop, customer)
+	} else {
+		v, ok := h.orchestrator.(paymentVerifier)
+		if !ok {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		proof, err = v.VerifyPaymentHandoff(c.Request.Context(), shop, customer, rev)
 	}
-	proof, err := v.VerifyPaymentHandoff(c.Request.Context(), shop, customer, rev)
 	if errors.Is(err, memorusclient.ErrStaleHandoff) {
 		c.JSON(http.StatusOK, gin.H{"status": "stale"})
 		return

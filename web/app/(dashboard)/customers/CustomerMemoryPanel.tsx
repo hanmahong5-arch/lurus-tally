@@ -111,7 +111,7 @@ function Correction({
 
 function Handoff({ tenantId, customer }: { tenantId: string; customer: CustomerItem }) {
   const [code, setCode] = useState("")
-  const [state, setState] = useState<Supported | "loading" | "stale" | "denied" | "error" | null>(null)
+  const [state, setState] = useState<Supported | "loading" | "empty" | "lost" | "stale" | "denied" | "error" | null>(null)
   const request = useRef<AbortController | null>(null)
   const expiry = useRef<number | undefined>(undefined)
 
@@ -137,8 +137,8 @@ function Handoff({ tenantId, customer }: { tenantId: string; customer: CustomerI
     }
   }, [])
 
-  async function verify() {
-    if (!validRevision(code) || request.current || document.hidden) return
+  async function verify(claim = false) {
+    if ((!claim && !validRevision(code)) || request.current || document.hidden) return
     const controller = new AbortController()
     request.current = controller
     setCode("")
@@ -146,11 +146,11 @@ function Handoff({ tenantId, customer }: { tenantId: string; customer: CustomerI
     window.clearTimeout(expiry.current)
     expiry.current = window.setTimeout(clear, 60_000)
     try {
-      const result = await verifyPaymentHandoff(tenantId, customer.id, code, controller.signal)
-      if (!controller.signal.aborted) setState(result.status === "supported" ? result : "stale")
+      const result = await verifyPaymentHandoff(tenantId, customer.id, claim ? null : code, controller.signal)
+      if (!controller.signal.aborted) setState(result.status === "supported" ? result : claim ? "empty" : "stale")
     } catch (error) {
       if (!controller.signal.aborted) {
-        setState(error instanceof ApiError && [401, 403].includes(error.status) ? "denied" : "error")
+        setState(error instanceof ApiError && [401, 403].includes(error.status) ? "denied" : claim ? "lost" : "error")
       }
     } finally {
       if (request.current === controller) request.current = null
@@ -161,6 +161,13 @@ function Handoff({ tenantId, customer }: { tenantId: string; customer: CustomerI
   return (
     <div className="space-y-3">
       <p className="break-words text-sm">核对{customer.name}的付款偏好，仅供参考，不会发起收款。</p>
+      {process.env.NEXT_PUBLIC_MEMORUS_INBOX === "true" && (
+        <div className="space-y-1">
+          <Button type="button" className="min-h-11 w-full" disabled={!!code || state === "loading"}
+            onClick={() => void verify(true)}>领取并核验 Forge 交接</Button>
+          <p className="text-xs text-muted-foreground">发送后两分钟内可领取一次。已有交接码也可以在下方手动核验。</p>
+        </div>
+      )}
       <label className="block text-sm">
         交接码
         <input
@@ -182,10 +189,12 @@ function Handoff({ tenantId, customer }: { tenantId: string; customer: CustomerI
         />
       </label>
       {invalid && <p className="text-sm text-destructive">请粘贴完整的 64 位交接码，仅含数字和小写字母 a 至 f。</p>}
-      <Button type="button" className="min-h-11 w-full" disabled={!validRevision(code) || state === "loading"} onClick={verify}>
+      <Button type="button" className="min-h-11 w-full" disabled={!validRevision(code) || state === "loading"} onClick={() => void verify()}>
         {state === "loading" ? "核验中…" : "核验付款方式"}
       </Button>
       <div role="status" className="space-y-2 text-sm empty:hidden">
+        {state === "empty" && <p>暂无可领取的交接，请确认客户或请发送方重新发送。</p>}
+        {state === "lost" && <p>未能确认领取结果，交接可能已被领取。请联系发送方核实。</p>}
         {state === "stale" && <p>交接已失效，请向发送方重新确认。</p>}
         {state === "denied" && <p>无权核验，请确认店主身份。</p>}
         {state === "error" && <p>核验失败，请检查网络和服务后重新粘贴交接码。</p>}
