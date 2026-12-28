@@ -13,6 +13,10 @@ import (
 	"time"
 )
 
+// ErrPartialRecall indicates a successful search with incomplete index coverage.
+// It also matches ErrUnavailable so existing callers skip the entire result.
+var ErrPartialRecall = fmt.Errorf("%w: partial recall", ErrUnavailable)
+
 // SearchAsOf is SearchWithFilter over the facts that held at asOf: memorus
 // returns only memories written by then and not yet replaced then
 // (GET /memories/search?as_of=, memorus 0957310+). An older memorus ignores
@@ -80,6 +84,15 @@ func (c *Client) search(ctx context.Context, userID, query string, limit int, me
 	defer func() { _ = resp.Body.Close() }()
 	if err := classifyStatus(resp.StatusCode); err != nil {
 		return nil, err
+	}
+
+	// A partial batch cannot prove that a preference is absent or current.
+	for _, value := range resp.Header.Values("X-Memorus-Recall") {
+		for token := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "partial") {
+				return nil, ErrPartialRecall
+			}
+		}
 	}
 
 	var envelope struct {

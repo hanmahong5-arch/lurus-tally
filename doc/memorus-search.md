@@ -2,7 +2,11 @@
 
 先发布支持 POST /api/v1/memories/search 和 as_of 的 Memorus，再验证代理为 POST 绑定租户并关闭正文日志。保留 MEMORUS_BASE_URL 的 /api/v1 后缀。单个试点设置 MEMORUS_JSON_SEARCH=true 后重启。默认 false 保留旧 GET，查询词可能出现在 URL 日志中。若禁止记录查询词，出现异常时清空 MEMORUS_API_KEY 并重启以关闭记忆，不要回切 GET。
 
-The opt-in POST mode sends the query, user, equality filters and historical instant in the body. No redirect or automatic GET fallback is allowed. Every hit must match the requested user, record ID and filters. An invalid batch fails as unavailable. Only an explicit empty results array is a successful miss. This switch covers search only. Object reads and writes need separate validation.
+The opt-in POST mode sends the query, user, equality filters and historical instant in the body. No redirect or automatic GET fallback is allowed. Every hit must match the requested user, record ID and filters. An invalid batch fails as unavailable. Only an explicit empty results array without a partial recall warning is a successful miss. This switch covers search only. Object reads and writes need separate validation.
+
+代理须保留 `X-Memorus-Recall` 响应头。GET 和 POST 即使返回 200，只要包含 `partial` 标记，Tally 就丢弃整批记录，包括空结果。此时不能判定客户没有付款偏好，也不能用部分结果自动做业务决策。索引恢复后再由用户查询。
+
+For GET and POST, preserve the `X-Memorus-Recall: partial` response header through proxies. The client returns no rows and `ErrPartialRecall`, which also matches `ErrUnavailable`. It does not automatically retry. A missing header on older servers cannot establish index readiness.
 
 在 Tally 根目录执行以下检查。未指定二进制时真实服务用例会跳过。通过后仍需验证线上代理、真实账户权限和负载预算。
 
