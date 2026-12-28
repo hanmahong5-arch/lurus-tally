@@ -290,3 +290,55 @@ customer lookup. The owner must receive only the current proof or stale.
 
 联调使用临时身份和合成偏好，禁止使用生产密钥。先配置独立接收方，再显式启用
 Tally 复核，最后开放 Forge 签发。任何更正、撤权或删除后，使用前重新复核。
+
+### PostgreSQL 待发送队列 / Transactional log outbox
+
+仅用于用户明确同意、可撤回的店铺日志。迁移 000061 创建队列表，不启用自动投递。
+现有对话摘要仍走 `AsyncWriteMemory` 与 `Add`，客户事实仍用结构化接口。
+不要双写，不要把原始账单、支付凭证、密钥或整段对话放入队列。
+
+1. 先升级所有 Memorus 实例并确认代理保留事件键，部署 000061。应用角色应受 RLS
+   约束，具备表的 SELECT、INSERT、UPDATE 权限。使用服务端已授权的店铺 UUID。
+2. 在业务事务设置 `SELECT set_config('app.tenant_id', $1, true)`，传入店铺 UUID
+   字符串。为每个事件生成随机 UUIDv4，在同一事务记录业务来源、版本、同意范围和键，
+   调用 `client.EnqueueLog(ctx, tx, shop, key, text, meta)`。错误时回滚。
+   `ErrOutboxBusy` 可能是重复、并发竞争或容量不足，先查原事件，禁止换键。
+3. 事务提交后，通过独立连接调用 `client.PendingLogs(ctx, db, shop, 100)`。
+   投递前按键重新核实来源、撤权状态、服务目标及存储连续性。先用单个工作协程，
+   逐条调用 `client.DeliverLog(ctx, db, shop, key)`。超时、断联、提交结果不明时，
+   用 `client.LogOutcome(ctx, db, shop, key)` 查本地状态。只有仍授权的 pending
+   可按原键有限重试。调用方负责退避和重试上限。429 等待时间持久化成功后才生效。
+4. 用户撤回时在业务事务调用 `client.CancelLog(ctx, tx, shop, key)`。
+   已发出的请求可能已在服务端生效，须另行核对并执行远端删除。停止发送后再切换
+   密钥、地址或恢复旧快照。回滚迁移前须核对、归档并清空队列表。
+
+| State | Handling |
+| --- | --- |
+| pending | Recheck authorization and original storage before retry. A remote commit may already exist. |
+| stored | Keep the historical receipt. Verify the current record separately before reuse. |
+| history | Reconcile the remote history with the receipt ID. Do not append a replacement. |
+| conflict, rejected | Stop, inspect the source and configuration. Do not issue a fresh key. |
+| cancelled | No further dispatch. Check for a previous remote commit before confirming deletion. |
+
+Each shop can hold 1,024 pending events of at most 16 KiB each including serialized
+metadata. PostgreSQL holds the approved payload in clear until terminal state.
+Protect the database, WAL and backups. Terminal rows free the queue slot and
+clear the payload, retaining event IDs, destination digest, timestamps, state
+and any receipt ID. Budget separately for cumulative terminal rows. Never log
+payloads, keys or receipts. The destination digest includes the exact base URL
+and service credential. Rotations hide pending events from the new client.
+Reconcile under the original binding before changing either. The application
+must independently enforce current shop authorization and consent.
+
+Use a dedicated delivery connection after the business commit. A row lock spans
+one HTTP attempt with a 10-second overall context limit and the client timeout.
+A process exit releases the lock when PostgreSQL detects the lost connection.
+A concurrent dispatch skips locked rows. Missing, unavailable, locked and
+deferred rows can return `ErrOutboxMissing` without revealing another tenant.
+No automatic worker or retry loop is installed. Avoid bulk fan-out.
+
+Run `go test ./internal/pkg/memorusclient -run Outbox` for client transitions.
+For PostgreSQL, set `TALLY_OUTBOX_EMPTY_TEST_DSN` to a fresh disposable local
+database, then run `go test -tags integration -count=1 -v ./internal/pkg/memorusclient -run '^TestOutboxPostgres$'`.
+The test creates schema tally and leaves synthetic rows. Dispose of the isolated
+database afterward. An unset DSN skips the test.
