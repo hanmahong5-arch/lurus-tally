@@ -93,6 +93,11 @@ func Idempotency(store IdempotencyStore) gin.HandlerFunc {
 	}
 	return func(c *gin.Context) {
 		method := c.Request.Method
+		// These POSTs are reads. Recheck permission and current evidence on every call.
+		if method == http.MethodPost && (c.FullPath() == "/api/v1/ai/customer-memory/evidence" || c.FullPath() == "/api/v1/ai/customer-memory/verify") {
+			c.Next()
+			return
+		}
 		if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
 			c.Next()
 			return

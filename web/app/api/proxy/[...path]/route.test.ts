@@ -25,6 +25,15 @@ describe("proxy route", () => {
     expect((init.headers as Headers).get("Idempotency-Key")).toBe("key-1")
   })
 
+  it("never stores customer evidence even when the upstream omits cache headers", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{"status":"missing"}'))
+    vi.stubGlobal("fetch", fetchMock)
+    const req = new NextRequest("http://localhost/api/proxy/ai/customer-memory/evidence", { method: "POST", body: "{}" })
+    const res = await POST(req, { params: Promise.resolve({ path: ["ai", "customer-memory", "evidence"] }) })
+    expect(res.headers.get("cache-control")).toBe("no-store")
+    expect(fetchMock.mock.calls[0][1].cache).toBe("no-store")
+  })
+
   it("passes Content-Disposition through so export filenames survive", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response("a,b", {

@@ -76,3 +76,35 @@ TALLY_TEST_MEMORUS_SERVER=/absolute/path/to/memorus-server go test -count=1 -v .
 ```
 
 本机测试走真实 Memorus，店主身份、活动日志与客户查询由测试替身提供。生产试点前验证真实身份、数据库事务、权益、代理重试策略和回执留存。当前交付为 API，没有新增前端按钮。
+
+
+## 店主核对单项记忆 / Owner evidence review
+
+先确认 Memorus 支持 GET /api/v1/objects/{subject_id}/slots/{slot}，再在启用 AI、已配置记忆服务的 Tally 后端设置 MEMORUS_REVIEW=true。前端构建时设置 NEXT_PUBLIC_MEMORUS_REVIEW=true。两项均默认关闭。可先停后端并重启，再移除前端入口。本功能不需要启用删除，也不会把证据交给模型。
+
+打开客户详情，选择付款方式、结账方式、送货地址、送货时间、配送方式、包装要求、对接人、发票要求或价格约定，再按“查询”。有依据时显示值和编号。冲突或证据不足时请先向客户确认。多值偏好、自由备注和历史聊天不在范围内。已显示内容是查询时的快照，切换属性、客户、会话或窗口时清除，前台一分钟后自动隐藏。其他设备的撤权或删除不会实时推送，请重新查询。请勿将付款方式当作实际支付凭证。
+
+POST /api/v1/ai/customer-memory/evidence
+
+```json
+{"customer_id":"11111111-1111-4111-8111-111111111111","attribute":"payment_method","expected_shop_id":"22222222-2222-4222-8222-222222222222"}
+```
+
+The authenticated shop determines the scope. expected_shop_id only checks for a stale view. A named shop owner must pass the standard AI entitlement and permission gates. The new endpoint rechecks membership and active customer before and after the upstream call. Linked shops require an existing account mapping and a live platform owner role. Unlinked shops use the local mapping. No role cache or last-known fallback is used for the additional checks. Reads do not provision accounts. The evidence and verification POSTs bypass idempotency replay. Do not cache or log bodies at intervening proxies.
+
+Only supported returns value and evidence_id. Missing, ended, not_yet, multiple, conflict, incomplete and unstructured carry no proof or value. Never treat 401, 403, 404, 503 or a transport failure as missing. Recheck the current shop, customer and account before trying again. A lookup and a concurrent erasure are not atomic.
+
+
+### 手机端复测 / Mobile regression
+
+[查看 390 × 844 合成客户截图](customer-review-mobile.png)。点“关闭”返回列表，无需键盘。切换客户后应重新选择属性，删除所有版本后再查应显示“暂无相关记录”。
+
+From web/ run `bun install --frozen-lockfile` and install Playwright Chromium or set TALLY_TEST_CHROMIUM to its executable. Stop concurrent Next builds in this checkout. From the repository root in PowerShell run the following with an absolute path to a compatible Memorus server.
+
+```powershell
+$env:TALLY_TEST_MEMORUS_SERVER = 'C:\path\to\memorus-server.exe'
+$env:TALLY_TEST_REVIEW_BROWSER = '1'
+go test -v -count=1 ./internal/adapter/handler/ai -run '^TestCustomerReviewBrowser$'
+```
+
+Require PASS for the named test. Missing opt-in or server path skips it. Optionally set TALLY_TEST_SCREENSHOT to a writable PNG path. The test uses local dev sign-in, the real Next proxy, Gin handlers and an ephemeral SQLite service. It checks the evidence ID, no-store, touch dismissal, customer switching, keyboard dismissal and a fresh read after erasing the synthetic slot through the API. Shop membership, customer directory and audit storage are fixtures. Test real SSO, PostgreSQL, live role changes and device behavior separately before enabling a pilot.

@@ -61,6 +61,7 @@ async function handle(req: NextRequest, ctx: { params: Promise<{ path: string[] 
     return NextResponse.json({ error: "upstream_unreachable" }, { status: 502 })
   }
   const respHeaders = new Headers()
+  if (subPath.startsWith("ai/customer-memory/")) respHeaders.set("cache-control", "no-store")
   const upstreamCT = upstream.headers.get("content-type")
   if (upstreamCT) respHeaders.set("content-type", upstreamCT)
   // Keep the download filename chosen by the backend (exports/*.csv).

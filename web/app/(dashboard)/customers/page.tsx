@@ -8,6 +8,7 @@ import { extractApiError } from "@/lib/api/errors"
 import { statementHref } from "@/lib/api/receipts"
 import { ReceiptDialog } from "@/components/receipt-dialog"
 import { useTenantId } from "@/hooks/use-tenant-id"
+import { CustomerMemoryPanel } from "./CustomerMemoryPanel"
 import { usePartnerList } from "./use-partner-list"
 import { useRole } from "@/hooks/use-role"
 import { toast } from "sonner"
@@ -420,22 +421,29 @@ function CustomersContent({
                 {saving ? "保存中..." : "保存"}
               </Button>
             </>
-          ) : drawerItem && canEdit ? (
-            <>
-              <Button
-                variant="destructive"
-                size="sm"
-                onClick={() => {
-                  void handleDelete(drawerItem)
-                  closeDrawer()
-                }}
-              >
-                删除
+          ) : drawerItem ? (
+            <div className="flex items-center gap-2">
+              <Button variant="outline" className="mr-auto min-h-11" onClick={closeDrawer}>
+                关闭
               </Button>
-              <Button size="sm" onClick={() => openEdit(drawerItem)}>
-                编辑
-              </Button>
-            </>
+              {canEdit && (
+                <>
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => {
+                      void handleDelete(drawerItem)
+                      closeDrawer()
+                    }}
+                  >
+                    删除
+                  </Button>
+                  <Button size="sm" onClick={() => openEdit(drawerItem)}>
+                    编辑
+                  </Button>
+                </>
+              )}
+            </div>
           ) : undefined
         }
       >
@@ -456,6 +464,7 @@ function CustomersContent({
                 </div>
               ) : null
             )}
+            <CustomerMemoryPanel customer={drawerItem} />
           </div>
         ) : (
           <div className="flex flex-col gap-4" data-testid="customer-drawer">
