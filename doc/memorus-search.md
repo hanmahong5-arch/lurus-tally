@@ -342,3 +342,40 @@ For PostgreSQL, set `TALLY_OUTBOX_EMPTY_TEST_DSN` to a fresh disposable local
 database, then run `go test -tags integration -count=1 -v ./internal/pkg/memorusclient -run '^TestOutboxPostgres$'`.
 The test creates schema tally and leaves synthetic rows. Dispose of the isolated
 database afterward. An unset DSN skips the test.
+
+### 店铺队列健康度 / Shop outbox health
+
+部署 000061 后在写入低峰运行迁移 000062。它添加终态索引，建索引期间可能阻塞写入。
+仅由已获店铺权限的运营进程调用。店铺 UUID 必须来自已核验的业务上下文。
+查询设置事务内租户，使用 RLS 角色，最长等待两秒。失败时报告未知，不能显示为零积压。
+
+```go
+health, err := client.OutboxHealth(ctx, db, shop)
+if err != nil {
+    return err
+}
+sample, err := json.Marshal(health.MetricsSnapshot())
+```
+
+- `used` 是本店所有投递目标共享的占用槽数，上限 `limit` 为 1024。满额时暂停接收新任务，
+  不可丢弃旧事件。当前地址和凭证下的到期与延期数量分别为 `ready` 和 `deferred`。
+  `other` 表示不属于当前绑定的已占用槽。核对密钥轮换与原投递流程，不要跨绑定重发。
+- `observed_at` 为数据库采样时间的 Unix 秒。当前绑定最老待发时长
+  `oldest_pending_seconds` 包含延期事件。没有当前待发项或存在未来入队时间时返回 -1。
+  若有积压且时长未知，应检查时钟。就绪不保证空闲，投递中的记录可能持有锁。
+- `held` 包含历史待核对、冲突与拒绝。`completed` 合计已存储和已取消，不能当作成功次数。
+  两者都不占槽。趋势上升时检查归档和数据盘余量，禁止直接清表或据此推算剩余磁盘天数。
+  任何终态分组超过采样上限时 `terminal_capped` 为真，计数只能作下界。
+
+Apply migration 000062 before polling. Stop polling before rolling back this index.
+Use a verified shop context and an application role subject to RLS. The schema 1
+snapshot has no content, keys or identifiers. Keep it inside the authorized
+shop boundary. Observe the database timestamp and report stale or failed
+samples as unknown. No event is claimed, sent or removed. The 1,024 pending
+slots are shared across this shop's destinations. Age and state breakdowns
+cover this binding only. Check old bindings when other slots remain occupied.
+Each of held, stored and cancelled is capped independently at 4,096. An extra
+row probe sets the overflow flag. The common completed count combines stored
+and cancelled. Use the separate Go fields for reconciliation. These counts
+track retained records, not physical bytes, completed writes per second or
+delivery success. Never infer free disk space from queue capacity.
