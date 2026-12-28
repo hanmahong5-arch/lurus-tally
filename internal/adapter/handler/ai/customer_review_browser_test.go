@@ -2,8 +2,11 @@ package ai_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -30,8 +33,33 @@ func TestCustomerReviewBrowser(t *testing.T) {
 	if os.Getenv("TALLY_TEST_REVIEW_BROWSER") != "1" {
 		t.Skip("opt in to local browser and loopback services")
 	}
-	key := rand.Text()
-	base, stop := memorustest.Starter(t, key)("browser", "")
+	operator := rand.Text()
+	key, forgeKey, extra := operator, "", ""
+	forgeRoot := os.Getenv("TALLY_TEST_FORGE_ROOT")
+	if forgeRoot != "" {
+		key, forgeKey = rand.Text(), rand.Text()
+		extra = fmt.Sprintf(`
+[[memory.evidence_routes]]
+name="payment_method"
+kinds=["partner"]
+slots=["payment_method"]
+query="^how does this customer pay$"
+handoff=true
+handoff_recipients={ tally=1 }
+
+[memory.tenancy]
+enabled=true
+[memory.tenancy.keys]
+"%[1]s"="demo"
+"%[2]s"="demo"
+[memory.provenance]
+bind_source_to_key=true
+[memory.provenance.key_sources]
+"%[1]s"="forge"
+"%[2]s"="tally"
+`, forgeKey, key)
+	}
+	base, stop := memorustest.Starter(t, operator)("browser", extra)
 	defer stop()
 	client, err := memorusclient.New(memorusclient.Config{BaseURL: base, APIKey: key})
 	if err != nil {
@@ -48,6 +76,11 @@ func TestCustomerReviewBrowser(t *testing.T) {
 	o := appai.NewOrchestrator(nil, nil, nil, "").WithCustomerResolver(b).WithMemory(client).WithAudit(&forgetAudit{}).WithCustomerForget().WithCustomerCorrect().WithCustomerReview(func(_ context.Context, shop uuid.UUID, sub string) (bool, error) {
 		return shop == b.shop && sub == actor, nil
 	})
+	revision := ""
+	if forgeRoot != "" {
+		revision = issueBrowserHandoff(t, forgeRoot, base, forgeKey, b.shop, b.customer, receipt.ID)
+		o.WithPaymentHandoff()
+	}
 	router := gin.New()
 	api := router.Group("/api/v1")
 	mode := os.Getenv("TALLY_TEST_REVIEW_MODE")
@@ -115,6 +148,7 @@ func TestCustomerReviewBrowser(t *testing.T) {
 		nodeEnv, devProvider = "production", "false"
 	}
 	cmd.Env = append(os.Environ(), "BACKEND_URL="+server.URL, "AUTH_SECRET="+rand.Text(), "AUTH_TRUST_HOST=true", "AUTH_DEV_PROVIDER="+devProvider, "NEXT_TELEMETRY_DISABLED=1", "NODE_ENV="+nodeEnv, "NEXT_PUBLIC_MEMORUS_REVIEW=true", "TALLY_TEST_REVIEW_MODE="+mode)
+	cmd.Env = append(cmd.Env, "TALLY_TEST_HANDOFF_REVISION="+revision, fmt.Sprintf("NEXT_PUBLIC_MEMORUS_HANDOFF=%t", revision != ""))
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -130,6 +164,10 @@ func TestCustomerReviewBrowser(t *testing.T) {
 	measured := false
 	for lines.Scan() {
 		line := lines.Text()
+		if revision != "" && strings.Contains(line, revision) {
+			t.Error("browser exposed a handoff revision in diagnostics")
+			continue
+		}
 		if issuer, ok := strings.CutPrefix(line, "REVIEW_ISSUER "); ok && prod && issuerPattern.MatchString(issuer) && verifier.Load() == nil {
 			verifier.Store(middleware.NewAuthMiddleware(issuer+"/jwks", issuer, "tally-review", func(_ context.Context, sub string) (uuid.UUID, error) {
 				if sub == actor {
@@ -152,4 +190,44 @@ func TestCustomerReviewBrowser(t *testing.T) {
 	if err = cmd.Wait(); err != nil || lines.Err() != nil || !measured {
 		t.Fatalf("browser mode %s failed: %v, output: %v, result: %t", mode, err, lines.Err(), measured)
 	}
+}
+
+// Keep credentials and evidence off command lines. Only the validated revision
+// crosses from the real Forge adapter to the browser test runner.
+func issueBrowserHandoff(t *testing.T, root, base, key string, shop, customer uuid.UUID, evidence string) string {
+	t.Helper()
+	src, err := filepath.Abs(filepath.Join(root, "services", "backend", "src"))
+	if err != nil {
+		t.Fatal("invalid Forge checkout path")
+	}
+	input, err := json.Marshal([]string{base, key, shop.String(), customer.String(), evidence})
+	if err != nil {
+		t.Fatal("cannot encode Forge request")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "python", "-B", "-c", `
+import asyncio, json, os, sys
+from pathlib import Path
+from uuid import UUID
+from forge.integrations import memorus_client
+
+expected = Path(os.environ["PYTHONPATH"]) / "forge/integrations/memorus_client.py"
+if not expected.samefile(memorus_client.__file__):
+    raise SystemExit(1)
+url, key, shop, customer, evidence = json.load(sys.stdin)
+client = memorus_client.MemorusClient(url, key, tally_handoff=True)
+result = asyncio.run(client.issue_tally_payment_handoff(UUID(shop), UUID(customer), UUID(evidence)))
+if result.status != "issued":
+    raise SystemExit(2)
+sys.stdout.write(result.revision)
+`)
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), "PYTHONPATH="+src, "NO_PROXY=127.0.0.1,localhost")
+	cmd.Stdin = bytes.NewReader(input)
+	out, err := cmd.Output()
+	if err != nil || !regexp.MustCompile(`^[0-9a-f]{64}$`).Match(out) {
+		t.Fatalf("Forge payment handoff failed to return a valid revision (process error: %v)", err)
+	}
+	return string(out)
 }

@@ -92,6 +92,48 @@ try {
   await first.click()
   await expect(attribute).toBeEnabled()
   timings.reloadMs = elapsed()
+  const revision = process.env.TALLY_TEST_HANDOFF_REVISION
+  const verifyHandoff = async metric => {
+    if (!revision) return
+    stage(metric)
+    await panel.getByRole("button", { name: "核验交接" }).tap()
+    const code = panel.getByLabel("交接码", { exact: true })
+    const verify = panel.getByRole("button", { name: "核验付款方式" })
+    await code.fill(revision)
+    const route = "**/api/proxy/ai/customer-memory/verify"
+    const response = page.waitForResponse(route)
+    const start = performance.now()
+    await verify.tap()
+    const result = await response
+    expect(result.status()).toBe(200)
+    expect(result.headers()["cache-control"]).toContain("no-store")
+    expect(result.request().postDataJSON()).toEqual({ customer_id: customer, revision })
+    await expect(code).toHaveValue("")
+    if (metric === "handoffMs") {
+      await expect(panel).toContainText("月结30天")
+      await expect(panel).toContainText(evidence)
+      timings[metric] = Math.round(performance.now() - start)
+      expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await page.evaluate(() => window.dispatchEvent(new Event("blur")))
+      await expect(panel).not.toContainText(evidence)
+      await page.route(route, r => r.abort())
+      await code.fill(revision)
+      await verify.tap()
+      await expect(panel).toContainText("核验失败")
+      await page.unroute(route)
+    } else {
+      await expect(panel).toContainText("交接已失效")
+      timings[metric] = Math.round(performance.now() - start)
+      await expect(panel).not.toContainText(currentID)
+    }
+    await expect(panel).not.toContainText(evidence)
+    await expect(panel).not.toContainText(/月结30天|到店刷卡|货到付款/)
+    expect(await page.evaluate(token =>
+      [location.href, document.documentElement.outerHTML, JSON.stringify(localStorage), JSON.stringify(sessionStorage)]
+        .some(text => text.includes(token)), revision)).toBe(false)
+    await panel.getByRole("button", { name: "返回查询" }).tap()
+  }
+  await verifyHandoff("handoffMs")
   await attribute.selectOption("payment_method")
   stage("evidence")
   started = performance.now()
@@ -167,6 +209,7 @@ try {
     await expect(panel).toContainText(currentID)
     expect(attempts).toBe(1)
     await page.unroute(route)
+    await verifyHandoff("staleAfterCorrectionMs")
   }
   await page.getByRole("button", { name: "关闭", exact: true }).tap()
   await expect(panel).toHaveCount(0)
@@ -213,6 +256,7 @@ try {
   await panel.getByRole("button", { name: "重新查询" }).tap()
   await expect(panel).toContainText("暂无相关记录")
   await expect(panel).not.toContainText(currentID)
+  await verifyHandoff("staleAfterEraseMs")
   console.log("REVIEW_RESULT", JSON.stringify(timings))
 } catch (error) {
   stage("failed " + error.name)

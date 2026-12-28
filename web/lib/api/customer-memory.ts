@@ -118,3 +118,38 @@ export async function correctCustomerEvidence(
   }
   return { ...fresh, verified: true as const }
 }
+
+const handoff = z.union([
+  z.strictObject({ status: z.literal("stale") }),
+  z.strictObject({
+    status: z.literal("supported"),
+    value: proof.value.refine(validCorrectionValue),
+    evidence_ids: z.tuple([proof.evidence_id]),
+  }),
+])
+
+export function validRevision(value: string) {
+  return value.length === 64 && /^[0-9a-f]{64}$/.test(value)
+}
+
+export async function verifyPaymentHandoff(
+  tenantId: string, customerId: string, revision: string, signal: AbortSignal,
+): Promise<Supported | { status: "stale" }> {
+  if (process.env.NEXT_PUBLIC_MEMORUS_HANDOFF !== "true" || !validRevision(revision)) {
+    throw new Error("Invalid handoff")
+  }
+  signal.throwIfAborted()
+  const data = await apiFetch<unknown>("/ai/customer-memory/verify", {
+    method: "POST",
+    tenantId,
+    body: JSON.stringify({ customer_id: customerId, revision }),
+    cache: "no-store",
+    idempotencyKey: null,
+    silent: true,
+    signal,
+  })
+  signal.throwIfAborted()
+  const fresh = handoff.parse(data)
+  if (fresh.status === "stale") return fresh
+  return { status: "supported", value: fresh.value, evidence_id: fresh.evidence_ids[0] }
+}

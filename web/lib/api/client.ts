@@ -239,7 +239,7 @@ export async function apiFetch<T>(path: string, opts: ApiOptions = {}): Promise<
         continue
       }
       if (!silent) await safeToast("error", "服务暂时不可用")
-      if (typeof console !== "undefined") console.error("[apiFetch] 5xx", url, message)
+      if (typeof console !== "undefined") console.error("[apiFetch] 5xx", url.split("?")[0], res.status)
       reportWebError("api", `${method} ${url.split("?")[0]} ${res.status}`, {
         path: url.split("?")[0],
         request_id: res.headers?.get?.("x-request-id") ?? undefined,

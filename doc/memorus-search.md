@@ -19,6 +19,14 @@ The live test launches three loopback processes in sequence against one temporar
 
 In a Tally instance with AI routes enabled, configure MEMORUS_BASE_URL ending in /api/v1 and MEMORUS_API_KEY for the authenticated recipient. Enable MEMORUS_HANDOFF=true and restart only the pilot. Default off. Roll back by disabling the flag and restarting. This is independent of MEMORUS_JSON_SEARCH. Suppress request/response bodies and subject paths in proxy logs.
 
+### 店主操作 / Owner workflow
+
+先验证上述后端权限，再在 web 构建时设置 NEXT_PUBLIC_MEMORUS_REVIEW=true 和 NEXT_PUBLIC_MEMORUS_HANDOFF=true。默认关闭。店主打开客户详情，选择「核验交接」，确认客户后粘贴 Forge 发来的 64 位交接码，点「核验付款方式」。只显示本次核实的值和证据编号，不修改订单。切换客户、离开窗口或满一分钟会隐藏内容。需要复核原文时返回查询，选择付款方式并比对证据编号。若编号变化、失效、无权或断网，先暂停使用，向发送方重新确认。不要把交接码放入链接、日志或工单。
+
+Build with both public flags above after enabling the server route. Only owners see the control. A match is a point-in-time check. Recheck before use. The page does not subscribe to remote revocations. Disable the backend flag immediately for rollback, then rebuild without the handoff flag. No automatic order changes or model calls.
+
+To replay with the browser instructions below, also build with NEXT_PUBLIC_MEMORUS_CORRECT=true. Before running Go tests, set TALLY_TEST_FORGE_ROOT to the Forge checkout with Python dependencies installed and TALLY_TEST_CORRECT=1. Set TALLY_TEST_CHROMIUM if using a local executable. Run production and recovery separately. Use --profile handoff-correction in the Memorus tally_review.py summarizer (handoff if correction is disabled). The code is issued by the Forge adapter and injected into the test process. Clipboard transport and the Forge sender UI remain outside this test.
+
 POST /api/v1/ai/customer-memory/verify accepts only customer_id (canonical UUID) and revision (64 lowercase hex characters) as JSON, up to 1024 bytes. The authenticated shop determines user_id. The subject is partner:<customer_id>. The caller needs ai.use and cost.view plus the existing AI entitlement. The trusted sender supplies a revision issued for this recipient. No model, search or cached answer participates.
 
 | HTTP | 客户端处理 / Client behavior |

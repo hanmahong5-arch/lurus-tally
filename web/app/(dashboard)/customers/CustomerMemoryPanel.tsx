@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { useRole } from "@/hooks/use-role"
 import {
   attributes, correctCustomerEvidence, getCustomerEvidence, validCorrectionValue,
+  validRevision, verifyPaymentHandoff,
   type Evidence, type Matched, type Source, type Supported,
 } from "@/lib/api/customer-memory"
 import type { CustomerItem } from "@/lib/api/customers"
@@ -108,10 +109,103 @@ function Correction({
   )
 }
 
+function Handoff({ tenantId, customer }: { tenantId: string; customer: CustomerItem }) {
+  const [code, setCode] = useState("")
+  const [state, setState] = useState<Supported | "loading" | "stale" | "denied" | "error" | null>(null)
+  const request = useRef<AbortController | null>(null)
+  const expiry = useRef<number | undefined>(undefined)
+
+  function clear() {
+    window.clearTimeout(expiry.current)
+    request.current?.abort()
+    request.current = null
+    setState(null)
+    setCode("")
+  }
+
+  useEffect(() => {
+    function hide() { if (document.hidden) clear() }
+    window.addEventListener("blur", clear)
+    window.addEventListener("pagehide", clear)
+    document.addEventListener("visibilitychange", hide)
+    return () => {
+      window.clearTimeout(expiry.current)
+      request.current?.abort()
+      window.removeEventListener("blur", clear)
+      window.removeEventListener("pagehide", clear)
+      document.removeEventListener("visibilitychange", hide)
+    }
+  }, [])
+
+  async function verify() {
+    if (!validRevision(code) || request.current || document.hidden) return
+    const controller = new AbortController()
+    request.current = controller
+    setCode("")
+    setState("loading")
+    window.clearTimeout(expiry.current)
+    expiry.current = window.setTimeout(clear, 60_000)
+    try {
+      const result = await verifyPaymentHandoff(tenantId, customer.id, code, controller.signal)
+      if (!controller.signal.aborted) setState(result.status === "supported" ? result : "stale")
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setState(error instanceof ApiError && [401, 403].includes(error.status) ? "denied" : "error")
+      }
+    } finally {
+      if (request.current === controller) request.current = null
+    }
+  }
+
+  const invalid = !!code && !validRevision(code)
+  return (
+    <div className="space-y-3">
+      <p className="break-words text-sm">核对{customer.name}的付款偏好，仅供参考，不会发起收款。</p>
+      <label className="block text-sm">
+        交接码
+        <input
+          type="password" autoComplete="off" spellCheck={false} value={code}
+          placeholder="粘贴 64 位交接码" aria-invalid={invalid}
+          className="mt-1 block min-h-11 w-full rounded-md border border-input bg-background px-3"
+          onChange={(event) => {
+            const next = event.currentTarget.value
+            clear()
+            setCode(next)
+            expiry.current = window.setTimeout(clear, 60_000)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault()
+              void verify()
+            }
+          }}
+        />
+      </label>
+      {invalid && <p className="text-sm text-destructive">请粘贴完整的 64 位交接码，仅含数字和小写字母 a 至 f。</p>}
+      <Button type="button" className="min-h-11 w-full" disabled={!validRevision(code) || state === "loading"} onClick={verify}>
+        {state === "loading" ? "核验中…" : "核验付款方式"}
+      </Button>
+      <div role="status" className="space-y-2 text-sm empty:hidden">
+        {state === "stale" && <p>交接已失效，请向发送方重新确认。</p>}
+        {state === "denied" && <p>无权核验，请确认店主身份。</p>}
+        {state === "error" && <p>核验失败，请检查网络和服务后重新粘贴交接码。</p>}
+        {state && typeof state === "object" && (
+          <div className="space-y-2 rounded-md bg-muted/50 p-3">
+            <p className="text-xs text-muted-foreground">本次已核实的付款方式</p>
+            <p className="break-words font-medium">{state.value}</p>
+            <p className="break-all text-xs text-muted-foreground">证据编号 <code>{state.evidence_id}</code></p>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 type Result = Evidence | Source | (Supported & { verified: true }) | "loading" | "saving" | "unknown" | "denied" | "error" | null
 
 function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerItem }) {
   const customerId = customer.id
+  const [handoff, setHandoff] = useState(false)
   const [attribute, setAttribute] = useState<keyof typeof attributes | "">("")
   const [result, setResult] = useState<Result>(null)
   const request = useRef<AbortController | null>(null)
@@ -168,9 +262,18 @@ function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerIt
   return (
     <section aria-label="客户记忆" className="mt-2 space-y-3 border-t pt-4">
       <div>
-        <h3 className="font-medium">客户记忆</h3>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-medium">客户记忆</h3>
+          {process.env.NEXT_PUBLIC_MEMORUS_HANDOFF === "true" && (
+            <Button type="button" variant="outline" className="min-h-11" disabled={result === "saving"}
+              onClick={() => { clearResult(); setHandoff(!handoff) }}>
+              {handoff ? "返回查询" : "核验交接"}
+            </Button>
+          )}
+        </div>
         <p className="mt-1 text-xs text-muted-foreground">仅店主可查。结果将在一分钟后或离开窗口时隐藏。</p>
       </div>
+      {handoff ? <Handoff tenantId={tenantId} customer={customer} /> : <>
       <div className="flex items-center gap-2">
         <select
           aria-label="记忆属性"
@@ -230,6 +333,7 @@ function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerIt
             submit={(value) => review({ current: result, value })}
           />
         )}
+      </>}
     </section>
   )
 }
