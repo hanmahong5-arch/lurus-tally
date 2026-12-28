@@ -94,6 +94,7 @@ type Config struct {
 	// When either is empty: log "memorus: disabled", AI still works without recall.
 	// The client joins paths by concatenation, so the base MUST include /api/v1.
 	MemoryJSONSearch bool
+	MemoryForget     bool
 	MemoryHandoff    bool
 	MemoryBaseURL    string // MEMORUS_BASE_URL: e.g. http://memorus-r.lurus-system.svc:8880/api/v1
 	MemoryAPIKey     string // MEMORUS_API_KEY: X-API-Key header value
@@ -223,6 +224,7 @@ func Load() (*Config, error) {
 		AIPlanTTLSeconds:     aiPlanTTL,
 		LLMModelPricesCNY:    optional("LLM_MODEL_PRICES_CNY", ""),
 		MemoryJSONSearch:     optional("MEMORUS_JSON_SEARCH", "false") == "true",
+		MemoryForget:         optional("MEMORUS_FORGET", "false") == "true",
 		MemoryHandoff:        optional("MEMORUS_HANDOFF", "false") == "true",
 		MemoryBaseURL:        optional("MEMORUS_BASE_URL", ""),
 		MemoryAPIKey:         optional("MEMORUS_API_KEY", ""),

@@ -44,6 +44,7 @@ type Orchestrator struct {
 	extractor *Extractor        // nil → drafts are not cross-checked by a second reading
 	model     string
 
+	customerForget bool
 	paymentHandoff bool
 }
 

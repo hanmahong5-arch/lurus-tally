@@ -555,6 +555,9 @@ func NewApp(cfg *config.Config) (*App, error) {
 			}
 			if memClient != nil {
 				orchestrator.WithMemory(memClient)
+				if cfg.MemoryForget {
+					orchestrator.WithCustomerForget()
+				}
 				if cfg.MemoryHandoff {
 					orchestrator.WithPaymentHandoff()
 				}

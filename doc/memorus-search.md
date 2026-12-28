@@ -50,3 +50,29 @@ The live test uses the same customer UUID and service key in two shops. Both GET
 ```sh
 TALLY_TEST_MEMORUS_SERVER=/absolute/path/to/memorus-server go test -count=1 -v ./internal/pkg/memorusclient ./internal/app/ai -run 'Test(ScopedObject|ScopedCustomerRecallLive|RecallNoRawTypedFallback|RecallAsOfConflicts|LegacySearchRequiresShop)'
 ```
+
+
+## 店主遗忘单项属性 / Owner-requested attribute erasure
+
+先部署支持 all_versions 的 Memorus，并启用历史与回执。验证后在试点 Tally 配置 MEMORUS_FORGET=true 并重启。默认关闭。只允许有登录身份的店主操作当前门店的有效客户。使用现有 AI 路由、权益和操作权限检查，不向模型注册删除工具。禁用时关闭开关并重启，已删除数据不会还原。
+
+POST /api/v1/ai/customer-memory/forget 只接受以下三个字段。attribute 必须在 [Tally 客户属性表](../internal/app/ai/customer_ontology.go) 内。调用前向店主展示当前门店、客户、属性和全部版本范围，多值属性将删除该属性下的所有条目。切换门店或客户时清空待确认操作。
+
+```json
+{"customer_id":"11111111-1111-4111-8111-111111111111","attribute":"payment_method","confirm":"all_versions"}
+```
+
+| Response | What the caller should do |
+| --- | --- |
+| 200 online_checked | Invalidate local views. Show erased count and receipt digest if present. A zero count means no matching rows. If audit_recorded is false, reconcile the activity log without resending the deletion. |
+| 400 / 401 / 403 / 404 | Check confirmation, owner identity and active customer. No Memorus write was requested. |
+| 503 | Check feature configuration, active customer lookup and audit writer. The handler requires the intent record before dispatch. |
+| 502 unconfirmed, timeout or lost connection | Keep the result unknown. Reconcile server receipts, current and historical views before any new request. Disable automatic retries at clients and proxies. |
+
+The scope is one typed attribute, including all agents and multi-value entries. No billing records, free-text notes, earlier conversations or independent copies are removed. No automatic remote-device or snapshot erasure is implied. A receipt digest is a reference, not a replay file. Preserve the source erasure log for restoration. Deleting one correction through the older row operation may re-open a prior value.
+
+```sh
+TALLY_TEST_MEMORUS_SERVER=/absolute/path/to/memorus-server go test -count=1 -v ./internal/pkg/memorusclient ./internal/adapter/handler/ai -run TestForget
+```
+
+本机测试走真实 Memorus，店主身份、活动日志与客户查询由测试替身提供。生产试点前验证真实身份、数据库事务、权益、代理重试策略和回执留存。当前交付为 API，没有新增前端按钮。

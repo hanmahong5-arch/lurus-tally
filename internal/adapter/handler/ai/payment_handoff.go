@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -21,31 +22,31 @@ type paymentVerifier interface {
 
 var revisionPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 
-// Accept exactly two distinct fields. Reject scope overrides and ambiguous duplicates.
-func paymentInput(c *gin.Context) (uuid.UUID, string, bool) {
+// customerInput accepts exact string fields only. Reject duplicate keys,
+// unknown scope overrides, trailing JSON and noncanonical identifiers.
+func customerInput(c *gin.Context, allowed ...string) (uuid.UUID, map[string]string, bool) {
 	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 1024))
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
-		return uuid.Nil, "", false
+		return uuid.Nil, nil, false
 	}
 	fields := map[string]string{}
 	for d.More() {
 		key, err := d.Token()
-		if err != nil || (key != "customer_id" && key != "revision") {
-			return uuid.Nil, "", false
+		k, ok := key.(string)
+		if err != nil || !ok || !slices.Contains(allowed, k) {
+			return uuid.Nil, nil, false
 		}
-		k := key.(string)
 		var value string
 		if _, seen := fields[k]; seen || d.Decode(&value) != nil {
-			return uuid.Nil, "", false
+			return uuid.Nil, nil, false
 		}
 		fields[k] = value
 	}
 	if token, err := d.Token(); err != nil || token != json.Delim('}') || d.Decode(new(any)) != io.EOF {
-		return uuid.Nil, "", false
+		return uuid.Nil, nil, false
 	}
 	id, err := uuid.Parse(fields["customer_id"])
-	rev := fields["revision"]
-	return id, rev, err == nil && id != uuid.Nil && id.String() == fields["customer_id"] && revisionPattern.MatchString(rev)
+	return id, fields, len(fields) == len(allowed) && err == nil && id != uuid.Nil && id.String() == fields["customer_id"]
 }
 
 // VerifyPaymentHandoff validates a current receipt without exposing its revision.
@@ -61,8 +62,9 @@ func (h *Handler) VerifyPaymentHandoff(c *gin.Context) {
 		c.Status(http.StatusForbidden)
 		return
 	}
-	customer, rev, ok := paymentInput(c)
-	if !ok {
+	customer, fields, ok := customerInput(c, "customer_id", "revision")
+	rev := fields["revision"]
+	if !ok || !revisionPattern.MatchString(rev) {
 		c.Status(http.StatusBadRequest)
 		return
 	}
