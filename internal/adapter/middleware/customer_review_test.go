@@ -10,6 +10,29 @@ import (
 	"github.com/hanmahong5-arch/lurus-tally/internal/adapter/middleware"
 )
 
+func TestCustomerForgetRejectsReplayKey(t *testing.T) {
+	const path = "/api/v1/ai/customer-memory/forget"
+	store := newMemStore()
+	router := gin.New()
+	router.Use(middleware.Idempotency(store))
+	calls := 0
+	router.POST(path, func(c *gin.Context) { calls++; c.Status(204) })
+	for i, code := range []int{400, 400, 204} {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		if i < 2 {
+			req.Header.Set("Idempotency-Key", "old")
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != code || len(store.data) != 0 || (i < 2 && (calls != 0 || w.Header().Get("Cache-Control") != "no-store")) {
+			t.Fatal("forget receipt cached or replay key accepted")
+		}
+	}
+	if calls != 1 {
+		t.Fatal("unkeyed request blocked")
+	}
+}
+
 func TestCustomerEvidenceCannotReplay(t *testing.T) {
 	for _, path := range []string{"/api/v1/ai/customer-memory/correct", "/api/v1/ai/customer-memory/evidence", "/api/v1/ai/customer-memory/source", "/api/v1/ai/customer-memory/verify"} {
 		shop := uuid.New()

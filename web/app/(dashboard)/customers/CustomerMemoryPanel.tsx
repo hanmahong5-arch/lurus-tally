@@ -5,9 +5,9 @@ import { useSession } from "next-auth/react"
 import { Button } from "@/components/ui/button"
 import { useRole } from "@/hooks/use-role"
 import {
-  attributes, correctCustomerEvidence, getCustomerEvidence, validCorrectionValue,
+  attributes, correctCustomerEvidence, forgetCustomerEvidence, getCustomerEvidence, validCorrectionValue,
   validRevision, verifyPaymentHandoff,
-  type Evidence, type Matched, type Source, type Supported,
+  type Evidence, type ForgetReceipt, type Matched, type Source, type Supported,
 } from "@/lib/api/customer-memory"
 import type { CustomerItem } from "@/lib/api/customers"
 import { ApiError } from "@/lib/api/errors"
@@ -210,7 +210,39 @@ function Handoff({ tenantId, customer }: { tenantId: string; customer: CustomerI
   )
 }
 
-type Result = Evidence | Source | (Supported & { verified: true }) | "loading" | "saving" | "unknown" | "denied" | "error" | null
+function ForgetReview({ tenantId, customer, attribute, cancel, confirm }: {
+  tenantId: string
+  customer: CustomerItem
+  attribute: keyof typeof attributes
+  cancel: () => void
+  confirm: () => void
+}) {
+  const [accepted, setAccepted] = useState(false)
+  return (
+    <fieldset className="min-w-0 space-y-3 rounded-md border border-destructive/40 p-3">
+      <legend className="px-1 font-medium">核对删除范围</legend>
+      <p className="break-words font-medium">{customer.name} · {attributes[attribute]}</p>
+      <div className="space-y-1 break-all text-xs text-muted-foreground">
+        <p>门店编号 {tenantId}</p>
+        <p>客户编号 {customer.id}</p>
+      </div>
+      <p>将删除此属性的全部在线版本，包括历史记录和确认前新增的版本。无法撤销。</p>
+      <p className="text-xs text-muted-foreground">不影响订单、客户档案或其他属性。备份和外部副本需另行处理。</p>
+      <label className="flex min-h-11 cursor-pointer items-center gap-2">
+        <input type="checkbox" className="size-5 shrink-0" checked={accepted}
+          onChange={(event) => setAccepted(event.currentTarget.checked)} />
+        我已核对客户和属性，确认删除全部版本
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" className="min-h-11" onClick={cancel}>取消删除</Button>
+        <Button type="button" variant="destructive" className="min-h-11" disabled={!accepted}
+          onClick={() => { if (accepted) confirm() }}>确认删除全部版本</Button>
+      </div>
+    </fieldset>
+  )
+}
+
+type Result = ForgetReceipt | "confirm-forget" | "forgetting" | "forget-unknown" | Evidence | Source | (Supported & { verified: true }) | "loading" | "saving" | "unknown" | "denied" | "error" | null
 
 function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerItem }) {
   const customerId = customer.id
@@ -219,13 +251,15 @@ function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerIt
   const [result, setResult] = useState<Result>(null)
   const request = useRef<AbortController | null>(null)
 
+  const busy = result === "saving" || result === "forgetting"
   const expiry = useRef<number | undefined>(undefined)
 
   function clearResult() {
     window.clearTimeout(expiry.current)
     request.current?.abort()
     request.current = null
-    setResult((previous) => previous === "saving" ? "unknown" : null)
+    setResult((previous) => previous === "forgetting" || previous === "forget-unknown"
+      ? "forget-unknown" : previous === "saving" ? "unknown" : null)
   }
 
   useEffect(() => {
@@ -243,6 +277,23 @@ function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerIt
       document.removeEventListener("visibilitychange", visibilityChanged)
     }
   }, [])
+
+  async function forget() {
+    if (!attribute || request.current || document.hidden || result !== "confirm-forget") return
+    const controller = new AbortController()
+    request.current = controller
+    setResult("forgetting")
+    try {
+      const receipt = await forgetCustomerEvidence(tenantId, customerId, attribute, controller.signal)
+      if (!controller.signal.aborted) setResult(receipt)
+    } catch (error) {
+      if (controller.signal.aborted) return
+      const denied = error instanceof ApiError && [401, 403].includes(error.status)
+      setResult(denied ? "denied" : "forget-unknown")
+    } finally {
+      if (request.current === controller) request.current = null
+    }
+  }
 
   async function review(expected?: Supported | { current: Matched; value: string }) {
     if (!attribute || request.current || document.hidden) return
@@ -274,7 +325,7 @@ function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerIt
         <div className="flex items-center justify-between gap-2">
           <h3 className="font-medium">客户记忆</h3>
           {process.env.NEXT_PUBLIC_MEMORUS_HANDOFF === "true" && (
-            <Button type="button" variant="outline" className="min-h-11" disabled={result === "saving"}
+            <Button type="button" variant="outline" className="min-h-11" disabled={busy}
               onClick={() => { clearResult(); setHandoff(!handoff) }}>
               {handoff ? "返回查询" : "核验交接"}
             </Button>
@@ -288,25 +339,38 @@ function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerIt
           aria-label="记忆属性"
           className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
           value={attribute}
+          disabled={busy}
           onChange={(event) => {
             clearResult()
             const value = event.target.value
+            setResult(null)
             setAttribute(Object.hasOwn(attributes, value) ? value as keyof typeof attributes : "")
           }}
         >
           <option value="">请选择属性</option>
           {Object.entries(attributes).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
-        <Button size="sm" type="button" disabled={!attribute || result === "loading" || result === "saving"} onClick={() => review()}>
-          {result === "saving" ? "核实中…" : result === "loading" ? "查询中…" : result ? "重新查询" : "查询"}
+        <Button size="sm" type="button" disabled={!attribute || result === "loading" || busy || result === "confirm-forget"} onClick={() => review()}>
+          {result === "forgetting" ? "删除中…" : result === "saving" ? "核实中…" : result === "loading" ? "查询中…" : result ? "重新查询" : "查询"}
         </Button>
       </div>
       <div role="status" className="empty:hidden">
+        {result === "forgetting" && <p>正在删除全部在线版本，请勿重复提交。</p>}
+        {result === "forget-unknown" && <p>删除结果未核实。请重新查询并核对审计记录，避免重复删除。</p>}
+        {result && typeof result === "object" && result.status === "online_checked" && (
+          <div className="space-y-2 rounded-md bg-muted/50 p-3">
+            <p className="break-words font-medium">{customer.name} · {attribute && attributes[attribute]}</p>
+            <p>{result.erased > 0 ? `已删除 ${result.erased} 条在线记忆。` : "在线核查完成，没有可删除的记录。"}</p>
+            {!result.audit_recorded && <p className="text-destructive">审计记录未写入，请联系管理员核对。无需再次删除。</p>}
+            {result.receipt_sha256 && <p className="break-all text-xs">回执摘要 <code>{result.receipt_sha256}</code></p>}
+            <p className="text-xs text-muted-foreground">仅核查在线记忆。备份和外部副本需另行处理。</p>
+          </div>
+        )}
         {result === "saving" && <p>正在更正并核实，请勿重复提交。</p>}
         {result === "unknown" && <p>更正结果未核实，请重新查询后再决定，避免重复提交。</p>}
         {result === "denied" && <p className="text-destructive">无法查看，请确认登录状态和店主权限。</p>}
         {result === "error" && <p className="text-destructive">暂时无法核实，请稍后重试。</p>}
-        {result && typeof result === "object" && (result.status === "supported" || result.status === "matched" ? (
+        {result && typeof result === "object" && result.status !== "online_checked" && (result.status === "supported" || result.status === "matched" ? (
           <div className="space-y-2 rounded-md bg-muted/50 p-3">
             {"verified" in result && <p>已更正并核实。</p>}
             <p className="whitespace-pre-wrap break-words font-medium">{result.value}</p>
@@ -332,6 +396,15 @@ function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerIt
           </div>
         ) : <p className="text-muted-foreground">{reasons[result.status]}</p>)}
       </div>
+      {process.env.NEXT_PUBLIC_MEMORUS_FORGET === "true" && attribute && (
+        result === "confirm-forget"
+          ? <ForgetReview tenantId={tenantId} customer={customer} attribute={attribute}
+              cancel={clearResult} confirm={() => void forget()} />
+          : result && typeof result === "object" && result.status !== "online_checked" && result.status !== "changed" && (
+            <Button type="button" variant="outline" className="min-h-11 text-destructive"
+              onClick={() => setResult("confirm-forget")}>删除此属性的记忆</Button>
+          )
+      )}
       {process.env.NEXT_PUBLIC_MEMORUS_CORRECT === "true" && attribute &&
         result && typeof result === "object" && result.status === "matched" &&
         validCorrectionValue(result.value) && (

@@ -54,6 +54,91 @@ describe("CustomerMemoryPanel", () => {
     expect(screen.queryByLabelText("客户记忆")).toBeNull()
   })
 
+  describe("owner erasure", () => {
+    beforeEach(() => { vi.stubEnv("NEXT_PUBLIC_MEMORUS_FORGET", "true") })
+
+    async function preview() {
+      fetchMock.mockResolvedValueOnce(Response.json(supported))
+      const view = render(panel)
+      select()
+      query()
+      fireEvent.click(await screen.findByText("删除此属性的记忆"))
+      expect(screen.queryByText(supported.value)).toBeNull()
+      expect(screen.getByText("张三 · 送货地址")).toBeVisible()
+      expect(screen.getByText("门店编号 shop1")).toBeVisible()
+      expect(screen.getByText("客户编号 c1")).toBeVisible()
+      expect(screen.getByText("确认删除全部版本")).toBeDisabled()
+      fireEvent.click(screen.getByRole("checkbox"))
+      return view
+    }
+
+    it("is hidden without the explicit opt-in", async () => {
+      vi.stubEnv("NEXT_PUBLIC_MEMORUS_FORGET", "false")
+      fetchMock.mockResolvedValueOnce(Response.json(supported))
+      render(panel)
+      select()
+      query()
+      await screen.findByText(supported.value)
+      expect(screen.queryByText("删除此属性的记忆")).toBeNull()
+    })
+
+    it.each(["cancel", "blur", "attribute", "customer", "owner"])("discards confirmation on %s", async (action) => {
+      const view = await preview()
+      if (action === "cancel") fireEvent.click(screen.getByText("取消删除"))
+      if (action === "blur") fireEvent.blur(window)
+      if (action === "attribute") select("contact")
+      if (action === "customer") view.rerender(<CustomerMemoryPanel customer={{ ...customer, id: "other" }} />)
+      if (action === "owner") {
+        state.user.id = "second-owner"
+        view.rerender(<CustomerMemoryPanel customer={customer} />)
+      }
+      expect(screen.queryByText("确认删除全部版本")).toBeNull()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("shows verified erasure even if the final audit write failed", async () => {
+      await preview()
+      const digest = "a".repeat(64)
+      fetchMock.mockResolvedValueOnce(Response.json({
+        status: "online_checked", erased: 2, audit_recorded: false, receipt_sha256: digest,
+      }))
+      fireEvent.click(screen.getByText("确认删除全部版本"))
+      expect(await screen.findByText("已删除 2 条在线记忆。")).toBeVisible()
+      expect(screen.getByText(/审计记录未写入/)).toBeVisible()
+      expect(screen.getByText(digest)).toBeVisible()
+      expect(screen.queryByText("删除此属性的记忆")).toBeNull()
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      fireEvent.blur(window)
+      expect(screen.queryByText(digest)).toBeNull()
+    })
+
+    it("requires review after a lost receipt and never automatically resubmits", async () => {
+      await preview()
+      fetchMock.mockRejectedValueOnce(new TypeError("offline"))
+      fireEvent.click(screen.getByText("确认删除全部版本"))
+      expect(await screen.findByText(/删除结果未核实/)).toBeVisible()
+      expect(screen.queryByText("确认删除全部版本")).toBeNull()
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it("ignores late receipts after losing focus and blocks duplicate sends", async () => {
+      await preview()
+      let resolve!: (response: Response) => void
+      fetchMock.mockReturnValueOnce(new Promise<Response>((done) => { resolve = done }))
+      const button = screen.getByText("确认删除全部版本")
+      fireEvent.click(button)
+      fireEvent.click(button)
+      expect(screen.getByLabelText("记忆属性")).toBeDisabled()
+      fireEvent.blur(window)
+      await act(async () => resolve(Response.json({
+        status: "online_checked", erased: 1, audit_recorded: true, receipt_sha256: null,
+      })))
+      expect(screen.getByText(/删除结果未核实/)).toBeVisible()
+      expect(screen.queryByText(/已删除 1 条/)).toBeNull()
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+  })
+
   it("queries one single-value slot explicitly and clears the value during refresh", async () => {
     fetchMock.mockResolvedValueOnce(Response.json(supported)).mockResolvedValueOnce(Response.json({ status: "conflict" }))
     render(panel)

@@ -40,7 +40,14 @@ async function handle(req: NextRequest, ctx: { params: Promise<{ path: string[] 
   }
   const ct = req.headers.get("content-type")
   if (ct) headers.set("Content-Type", ct)
+  // A redirected or replayed erasure could delete facts added since the original confirmation.
+  const forget = subPath === "ai/customer-memory/forget"
   const ik = req.headers.get("idempotency-key")
+  if (forget && ik) {
+    return NextResponse.json({ error: "erasure_requires_fresh_confirmation" }, {
+      status: 400, headers: { "cache-control": "no-store" },
+    })
+  }
   if (ik) headers.set("Idempotency-Key", ik)
 
   const init: RequestInit = {
@@ -48,6 +55,7 @@ async function handle(req: NextRequest, ctx: { params: Promise<{ path: string[] 
     headers,
     cache: "no-store",
   }
+  if (forget) init.redirect = "error"
   if (!["GET", "HEAD"].includes(req.method)) {
     init.body = await req.text()
   }
@@ -55,10 +63,17 @@ async function handle(req: NextRequest, ctx: { params: Promise<{ path: string[] 
   let upstream: Response
   try {
     upstream = await fetch(url, init)
+    if (forget && upstream.ok && upstream.status !== 200) {
+      return NextResponse.json({ status: "unconfirmed" }, {
+        status: 502, headers: { "cache-control": "no-store" },
+      })
+    }
   } catch {
     // Backend unreachable / connection dropped: a recognisable 502 lets the
     // browser treat it as a lost response (keep its Idempotency-Key).
-    return NextResponse.json({ error: "upstream_unreachable" }, { status: 502 })
+    return NextResponse.json({ error: "upstream_unreachable" }, {
+      status: 502, headers: { "cache-control": "no-store" },
+    })
   }
   const respHeaders = new Headers()
   if (subPath.startsWith("ai/customer-memory/")) respHeaders.set("cache-control", "no-store")

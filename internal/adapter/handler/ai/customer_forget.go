@@ -29,9 +29,14 @@ func (h *Handler) ForgetCustomerSlot(c *gin.Context) {
 		c.Status(http.StatusForbidden)
 		return
 	}
-	customer, fields, ok := customerInput(c, "customer_id", "attribute", "confirm")
+	customer, fields, ok := customerInput(c, "expected_shop_id", "customer_id", "attribute", "confirm")
 	if !ok || fields["confirm"] != "all_versions" {
 		c.Status(http.StatusBadRequest)
+		return
+	}
+	// Compare the shop the owner reviewed with the current authenticated shop.
+	if fields["expected_shop_id"] != shop.String() {
+		c.Status(http.StatusForbidden)
 		return
 	}
 	action, ok := h.orchestrator.(customerForgetter)

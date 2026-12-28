@@ -119,6 +119,41 @@ export async function correctCustomerEvidence(
   return { ...fresh, verified: true as const }
 }
 
+const forgetReceipt = z.strictObject({
+  status: z.literal("online_checked"),
+  erased: z.int().nonnegative(),
+  receipt_sha256: z.string().refine(validRevision).nullable(),
+  audit_recorded: z.boolean(),
+})
+
+export type ForgetReceipt = z.infer<typeof forgetReceipt>
+
+// All versions are in scope. Even a second identical request could remove a newer entry.
+export async function forgetCustomerEvidence(
+  tenantId: string, customerId: string, attribute: keyof typeof attributes, signal: AbortSignal,
+): Promise<ForgetReceipt> {
+  if (process.env.NEXT_PUBLIC_MEMORUS_FORGET !== "true" ||
+    !tenantId || tenantId !== tenantId.trim() || !customerId || customerId !== customerId.trim() ||
+    typeof attribute !== "string" || !Object.prototype.hasOwnProperty.call(attributes, attribute)) {
+    throw new Error("Invalid erasure scope")
+  }
+  signal.throwIfAborted()
+  const data = await apiFetch<unknown>("/ai/customer-memory/forget", {
+    method: "POST",
+    tenantId,
+    body: JSON.stringify({
+      customer_id: customerId, attribute, expected_shop_id: tenantId, confirm: "all_versions",
+    }),
+    cache: "no-store",
+    redirect: "error",
+    idempotencyKey: null,
+    silent: true,
+    signal,
+  })
+  signal.throwIfAborted()
+  return forgetReceipt.parse(data)
+}
+
 const handoff = z.union([
   z.strictObject({ status: z.literal("stale") }),
   z.strictObject({

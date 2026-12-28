@@ -138,11 +138,27 @@ TALLY_TEST_MEMORUS_SERVER=/absolute/path/to/memorus-server go test -count=1 -v .
 
 先部署支持 all_versions 的 Memorus，并启用历史与回执。验证后在试点 Tally 配置 MEMORUS_FORGET=true 并重启。默认关闭。只允许有登录身份的店主操作当前门店的有效客户。使用现有 AI 路由、权益和操作权限检查，不向模型注册删除工具。禁用时关闭开关并重启，已删除数据不会还原。
 
-POST /api/v1/ai/customer-memory/forget 只接受以下三个字段。attribute 必须在 [Tally 客户属性表](../internal/app/ai/customer_ontology.go) 内。调用前向店主展示当前门店、客户、属性和全部版本范围，多值属性将删除该属性下的所有条目。切换门店或客户时清空待确认操作。
+POST /api/v1/ai/customer-memory/forget 只接受以下四个字段。expected_shop_id 必须与当前登录门店一致，旧版三字段请求返回 400。attribute 必须在 [Tally 客户属性表](../internal/app/ai/customer_ontology.go) 内。调用前向店主展示当前门店、客户、属性和全部版本范围，多值属性将删除该属性下的所有条目。切换门店或客户时清空待确认操作。
 
 ```json
-{"customer_id":"11111111-1111-4111-8111-111111111111","attribute":"payment_method","confirm":"all_versions"}
+{"customer_id":"11111111-1111-4111-8111-111111111111","attribute":"payment_method","confirm":"all_versions","expected_shop_id":"22222222-2222-4222-8222-222222222222"}
 ```
+
+### 手机端操作 / Mobile owner controls
+
+先升级 Tally 后端，再在构建时同时开启 NEXT_PUBLIC_MEMORUS_REVIEW 和 NEXT_PUBLIC_MEMORUS_FORGET。
+后端还需开启 MEMORUS_REVIEW 与 MEMORUS_FORGET。先用合成门店试点。停用时先关后端，再关前端重建。
+店主打开客户页，选择属性并查询。点“删除此属性的记忆”，核对[确认页](customer-forget-mobile.png)的门店、
+客户和属性，勾选后才能删除全部在线版本。包括确认前新增的记录。当前值为空时也可能有历史版本。
+取消、切换客户或属性、离开窗口或原查询一分钟到期后必须重新查询。提交后若中断，
+离开页面不能撤销已发出的请求。请先核对审计与在线状态，禁止直接重发。
+
+Deploy the stricter backend first. A shop change invalidates the confirmation. The browser
+does not follow redirects or retry. Do not send an Idempotency-Key. A repeated deletion
+could affect new records. Enable the browser smoke with TALLY_TEST_FORGET=1, or use lost
+to withhold a committed response. Leave unset for the external erasure test. The browser
+covers single-value attributes and requires a fresh query. Earlier backups, free text,
+other attributes and business records are outside this operation.
 
 | Response | What the caller should do |
 | --- | --- |

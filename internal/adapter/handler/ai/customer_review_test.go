@@ -169,7 +169,7 @@ func TestCustomerReviewLive(t *testing.T) {
 		t.Fatal("owner not checked after lookup")
 	}
 	denyAt = 0
-	if out := forgetRequest(t, o, b.shop, actor, team.RoleOwner, forgetBody(b.customer), 200); out["erased"] != float64(2) {
+	if out := forgetRequest(t, o, b.shop, actor, team.RoleOwner, forgetBody(b.shop, b.customer), 200); out["erased"] != float64(2) {
 		t.Fatal("expected two versions erased")
 	}
 	missing()

@@ -54,8 +54,8 @@ func forgetRequest(t *testing.T, o *appai.Orchestrator, shop uuid.UUID, actor st
 	}
 	return out
 }
-func forgetBody(id uuid.UUID) string {
-	return fmt.Sprintf(`{"customer_id":"%s","attribute":"payment_method","confirm":"all_versions"}`, id)
+func forgetBody(shop, id uuid.UUID) string {
+	return fmt.Sprintf(`{"expected_shop_id":"%s","customer_id":"%s","attribute":"payment_method","confirm":"all_versions"}`, shop, id)
 }
 
 func TestForgetOwnerGuards(t *testing.T) {
@@ -68,7 +68,7 @@ func TestForgetOwnerGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := appai.NewOrchestrator(nil, nil, nil, "").WithCustomerResolver(b).WithMemory(client).WithAudit(audit)
-	body := forgetBody(b.customer)
+	body := forgetBody(b.shop, b.customer)
 	actor := uuid.NewString()
 	check := func(body string, status int) { forgetRequest(t, o, b.shop, actor, team.RoleOwner, body, status) }
 	check(body, 503)
@@ -79,10 +79,13 @@ func TestForgetOwnerGuards(t *testing.T) {
 	check(strings.Replace(body, "payment_method", "arbitrary", 1), 400)
 	check(body[:len(body)-1]+`,"user_id":"other"}`, 400)
 	check(body[:len(body)-1]+`,"attribute":"taste"}`, 400)
+	check(strings.Replace(body, `"expected_shop_id":"`+b.shop.String()+`",`, "", 1), 400)
+	check(forgetBody(uuid.New(), b.customer), 403)
 	if b.reads != 0 {
 		t.Fatal("unauthorized lookup")
 	}
-	forgetRequest(t, o, uuid.New(), actor, team.RoleOwner, body, 404)
+	other := uuid.New()
+	forgetRequest(t, o, other, actor, team.RoleOwner, forgetBody(other, b.customer), 404)
 	if len(audit.records) > 0 {
 		t.Fatal("out-of-shop request accepted")
 	}
@@ -116,7 +119,7 @@ func TestForgetOwnerLive(t *testing.T) {
 	}
 	actor := uuid.New()
 	request := func() map[string]any {
-		return forgetRequest(t, o, b.shop, actor.String(), team.RoleOwner, forgetBody(b.customer), 200)
+		return forgetRequest(t, o, b.shop, actor.String(), team.RoleOwner, forgetBody(b.shop, b.customer), 200)
 	}
 	out := request()
 	digest, _ := out["receipt_sha256"].(string)

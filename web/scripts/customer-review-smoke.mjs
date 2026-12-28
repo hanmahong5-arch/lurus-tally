@@ -269,18 +269,71 @@ try {
   await panel.getByRole("button", { name: "查询" }).click()
   await expect(sourceButton).toBeVisible()
   await expect(panel).toContainText(currentID)
-  // Another client erases the fact between viewing a receipt and opening it.
-  const erased = await page.request.post("/api/proxy/ai/customer-memory/forget", {
-    data: { customer_id: customer, attribute: "payment_method", confirm: "all_versions" },
-  })
-  expect(erased.status()).toBe(200)
-  await sourceButton.tap()
-  await expect(panel).toContainText("记录已变更或失效")
+  const eraseBody = { expected_shop_id: shop, customer_id: customer, attribute: "payment_method", confirm: "all_versions" }
+  const forgetMode = process.env.TALLY_TEST_FORGET
+  let forgetAttempts = 0
+  if (forgetMode === "1" || forgetMode === "lost") {
+    stage("forget-" + forgetMode)
+    page.on("request", req => { if (req.url().endsWith("/customer-memory/forget")) forgetAttempts++ })
+    const open = panel.getByRole("button", { name: "删除此属性的记忆" })
+    const confirm = panel.getByRole("button", { name: "确认删除全部版本", exact: true })
+    await open.tap()
+    await expect(confirm).toBeDisabled()
+    await expect(panel).not.toContainText(currentValue)
+    await panel.getByRole("button", { name: "取消删除" }).tap()
+    await expect(confirm).toHaveCount(0)
+    expect(forgetAttempts).toBe(0)
+    await panel.getByRole("button", { name: "查询", exact: true }).tap()
+    await open.tap()
+    await panel.getByRole("checkbox").check()
+    await expect(confirm).toBeEnabled()
+    await expect(panel).toContainText(shop)
+    await expect(panel).toContainText(customer)
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    if (process.env.TALLY_TEST_SCREENSHOT) await panel.screenshot({ path: process.env.TALLY_TEST_SCREENSHOT + ".forget.png" })
+    if (forgetMode === "lost") {
+      let committed
+      await page.route("**/api/proxy/ai/customer-memory/forget", async route => {
+        const res = await route.fetch({ maxRetries: 0, maxRedirects: 0 })
+        committed = await res.json()
+        await route.abort("failed")
+      })
+      await confirm.tap()
+      await expect(panel).toContainText("删除结果未核实")
+      expect(committed.status).toBe("online_checked")
+      expect(committed.erased).toBeGreaterThan(0)
+      await expect(confirm).toHaveCount(0)
+    } else {
+      const reply = page.waitForResponse(r => r.url().endsWith("/customer-memory/forget"))
+      started = performance.now()
+      await confirm.tap()
+      const erased = await reply
+      expect(erased.status()).toBe(200)
+      expect(erased.request().postDataJSON()).toEqual(eraseBody)
+      expect(erased.headers()["cache-control"]).toContain("no-store")
+      const receipt = await erased.json()
+      expect(receipt.erased).toBeGreaterThan(0)
+      await expect(panel).toContainText("已删除 " + receipt.erased + " 条在线记忆")
+      timings.forgetMs = elapsed()
+      if (receipt.receipt_sha256) await expect(panel).toContainText(receipt.receipt_sha256)
+    }
+  } else {
+    // Another client erases the fact between viewing a receipt and opening it.
+    const erased = await page.request.post("/api/proxy/ai/customer-memory/forget", { data: eraseBody })
+    expect(erased.status()).toBe(200)
+    await sourceButton.tap()
+    await expect(panel).toContainText("记录已变更或失效")
+  }
   await expect(panel).not.toContainText(currentID)
   await expect(panel).not.toContainText(currentValue)
   await panel.getByRole("button", { name: "重新查询" }).tap()
   await expect(panel).toContainText("暂无相关记录")
   await expect(panel).not.toContainText(currentID)
+  if (forgetMode === "lost" || forgetMode === "1") {
+    expect(forgetAttempts).toBe(1)
+    timings.forgetAttempts = forgetAttempts
+    timings.lostForgetResponse = forgetMode === "lost"
+  }
   await verifyHandoff("staleAfterEraseMs")
   console.log("REVIEW_RESULT", JSON.stringify(timings))
 } catch (error) {

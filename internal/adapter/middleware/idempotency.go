@@ -93,6 +93,13 @@ func Idempotency(store IdempotencyStore) gin.HandlerFunc {
 	}
 	return func(c *gin.Context) {
 		method := c.Request.Method
+		// A cached erasure receipt cannot confirm a later all-version deletion.
+		// Reject replay keys instead of letting a retry erase newer versions.
+		if method == http.MethodPost && c.FullPath() == "/api/v1/ai/customer-memory/forget" && c.GetHeader(HeaderIdempotencyKey) != "" {
+			c.Header("Cache-Control", "no-store")
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
 		// Recheck permission and current evidence on every call. Corrections
 		// use the expected evidence ID and value as a write precondition.
 		// Replaying a cached acknowledgement could endorse an obsolete value.
