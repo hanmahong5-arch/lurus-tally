@@ -1,12 +1,16 @@
 package ai_test
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,11 +24,11 @@ import (
 	"github.com/hanmahong5-arch/lurus-tally/internal/pkg/memorusclient/memorustest"
 )
 
-// Real browser, Next dev sign-in and proxy, Gin handler and SQLite Memorus.
+// Real browser, Next sign-in and proxy, Gin handler and SQLite Memorus.
 // Shop membership, customer directory and unrelated dashboard APIs are fixtures.
 func TestCustomerReviewBrowser(t *testing.T) {
 	if os.Getenv("TALLY_TEST_REVIEW_BROWSER") != "1" {
-		t.Skip("opt in to local browser and dev server")
+		t.Skip("opt in to local browser and loopback services")
 	}
 	key := rand.Text()
 	base, stop := memorustest.Starter(t, key)("browser", "")
@@ -46,19 +50,56 @@ func TestCustomerReviewBrowser(t *testing.T) {
 	})
 	router := gin.New()
 	api := router.Group("/api/v1")
-	api.GET("/me", func(c *gin.Context) {
-		c.JSON(200, gin.H{"tenant_id": b.shop, "role": "owner", "is_owner": true, "profile_type": "retail"})
-	})
+	mode := os.Getenv("TALLY_TEST_REVIEW_MODE")
+	if mode == "" {
+		mode = "dev"
+	}
+	if mode != "dev" && mode != "cold" && mode != "production" && mode != "recovery" {
+		t.Fatal("unknown review mode")
+	}
+	prod := mode == "production" || mode == "recovery"
+	var verifier atomic.Value
+	if prod {
+		api.Use(func(c *gin.Context) {
+			verify, ok := verifier.Load().(gin.HandlerFunc)
+			if !ok || c.GetHeader("X-Tenant-ID") != "" || c.GetHeader("X-IDP-Subject") != "" {
+				c.AbortWithStatus(401)
+				return
+			}
+			verify(c)
+		})
+	} else {
+		api.Use(func(c *gin.Context) {
+			if c.GetHeader("X-IDP-Subject") != actor || (c.FullPath() != "/api/v1/me" && c.GetHeader("X-Tenant-ID") != b.shop.String()) {
+				c.AbortWithStatus(401)
+				return
+			}
+			c.Set(middleware.CtxKeyTenantID, b.shop)
+			c.Set(middleware.CtxKeyIDPSubject, actor)
+		})
+	}
 	api.Use(func(c *gin.Context) {
-		if c.GetHeader("X-Tenant-ID") != b.shop.String() || c.GetHeader("X-IDP-Subject") != actor {
+		if middleware.GetTenantID(c) != b.shop || middleware.GetIDPSubject(c) != actor {
 			c.AbortWithStatus(401)
 			return
 		}
-		c.Set(middleware.CtxKeyTenantID, b.shop)
 		c.Set(middleware.CtxKeyShopRole, team.RoleOwner)
-		c.Set(middleware.CtxKeyIDPSubject, actor)
+	})
+	api.GET("/me", func(c *gin.Context) {
+		c.JSON(200, gin.H{"tenant_id": b.shop, "user_id": actor, "role": "owner", "is_owner": true, "profile_type": "retail", "is_first_time": false})
+	})
+	var reads atomic.Int32
+	api.GET("/tenant/cashier-mode", func(c *gin.Context) {
+		if reads.Add(1) == 1 && mode == "recovery" {
+			c.Status(503)
+			return
+		}
+		c.JSON(200, gin.H{"tenant_id": b.shop, "has_pin": false})
 	})
 	api.GET("/customers", func(c *gin.Context) {
+		if mode == "recovery" && reads.Load() < 2 {
+			t.Error("directory fetched before mode retry")
+		}
 		c.JSON(200, gin.H{"items": []gin.H{{"id": b.customer, "tenant_id": b.shop, "name": "青松商行"}, {"id": uuid.New(), "tenant_id": b.shop, "name": "云帆商行"}}, "total": 2})
 	})
 	handlerai.New(o).RegisterRoutes(api)
@@ -67,14 +108,48 @@ func TestCustomerReviewBrowser(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", "scripts/customer-review-smoke.mjs", b.shop.String(), b.customer.String(), receipt.ID)
+	cmd := exec.CommandContext(ctx, "node", "scripts/customer-review-smoke.mjs", b.shop.String(), b.customer.String(), receipt.ID, actor)
 	cmd.Dir = filepath.Join("..", "..", "..", "..", "web")
-	cmd.Env = append(os.Environ(), "BACKEND_URL="+server.URL, "AUTH_SECRET="+rand.Text(), "AUTH_TRUST_HOST=true", "AUTH_DEV_PROVIDER=true", "NEXT_TELEMETRY_DISABLED=1", "NODE_ENV=development", "NEXT_PUBLIC_MEMORUS_REVIEW=true")
-	out, err := cmd.CombinedOutput()
+	nodeEnv, devProvider := "development", "true"
+	if prod {
+		nodeEnv, devProvider = "production", "false"
+	}
+	cmd.Env = append(os.Environ(), "BACKEND_URL="+server.URL, "AUTH_SECRET="+rand.Text(), "AUTH_TRUST_HOST=true", "AUTH_DEV_PROVIDER="+devProvider, "NEXT_TELEMETRY_DISABLED=1", "NODE_ENV="+nodeEnv, "NEXT_PUBLIC_MEMORUS_REVIEW=true", "TALLY_TEST_REVIEW_MODE="+mode)
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		if len(out) > 2500 {
-			out = out[len(out)-2500:]
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// Only consume the test runner's public loopback endpoint and diagnostics.
+	// Never copy raw auth callbacks, server logs or session contents to test output.
+	lines := bufio.NewScanner(stdout)
+	lines.Buffer(make([]byte, 4096), 1<<20)
+	issuerPattern := regexp.MustCompile(`^http://127[.]0[.]0[.]1:[0-9]{1,5}$`)
+	measured := false
+	for lines.Scan() {
+		line := lines.Text()
+		if issuer, ok := strings.CutPrefix(line, "REVIEW_ISSUER "); ok && prod && issuerPattern.MatchString(issuer) && verifier.Load() == nil {
+			verifier.Store(middleware.NewAuthMiddleware(issuer+"/jwks", issuer, "tally-review", func(_ context.Context, sub string) (uuid.UUID, error) {
+				if sub == actor {
+					return b.shop, nil
+				}
+				return uuid.Nil, nil
+			}, nil))
 		}
-		t.Fatalf("browser %v: %s", err, out)
+		if strings.HasPrefix(line, "REVIEW_RESULT ") {
+			measured = true
+			t.Log(line)
+		}
+		if strings.HasPrefix(line, "REVIEW_STAGE ") {
+			t.Log(line)
+		}
+	}
+	if lines.Err() != nil {
+		cancel()
+	}
+	if err = cmd.Wait(); err != nil || lines.Err() != nil || !measured {
+		t.Fatalf("browser mode %s failed: %v, output: %v, result: %t", mode, err, lines.Err(), measured)
 	}
 }

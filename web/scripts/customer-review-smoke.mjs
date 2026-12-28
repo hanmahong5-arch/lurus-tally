@@ -2,52 +2,99 @@
 import { createServer } from "node:http"
 import { once } from "node:events"
 import next from "next"
+import { startIssuer } from "./customer-review-issuer.mjs"
 import { chromium, expect } from "@playwright/test"
 
-const [shop, customer, evidence] = process.argv.slice(2)
+const [shop, customer, evidence, actor] = process.argv.slice(2)
 if (!process.env.BACKEND_URL?.startsWith("http://127.0.0.1:") || !evidence) throw Error("local test fixture required")
 let handle
 const server = createServer((req, res) => handle(req, res))
 server.listen(0, "127.0.0.1")
 await once(server, "listening")
 const port = server.address().port
-const baseURL = "http://127.0.0.1:" + port
+// Next normalizes loopback callbacks to localhost. Use one origin throughout
+// the OIDC code flow so the registered redirect URI is identical at exchange.
+const baseURL = "http://localhost:" + port
 process.env.AUTH_URL = baseURL
-// Auth.js validates all configured providers, even during offline dev sign-in.
-process.env.OIDC_ISSUER = process.env.BACKEND_URL
-process.env.OIDC_CLIENT_ID = "local-fixture"
-const app = next({ dev: true, hostname: "127.0.0.1", port })
+const mode = process.env.TALLY_TEST_REVIEW_MODE
+const production = mode === "production" || mode === "recovery"
+const issuer = production ? await startIssuer(baseURL, actor) : null
+if (issuer) console.log("REVIEW_ISSUER", issuer.issuer)
+process.env.OIDC_ISSUER = issuer?.issuer ?? process.env.BACKEND_URL
+process.env.OIDC_CLIENT_ID = issuer?.clientId ?? "local-fixture"
+process.env.OIDC_CLIENT_SECRET = issuer?.clientSecret ?? "unused"
+const app = next({ dev: !production, hostname: "127.0.0.1", port })
+const stage = name => console.log("REVIEW_STAGE", name)
+const timings = { mode }
+let started
+const elapsed = () => Math.round(performance.now() - started)
 let browser, page
 try {
+  stage("prepare")
   await app.prepare()
   handle = app.getRequestHandler()
   browser = await chromium.launch({ executablePath: process.env.TALLY_TEST_CHROMIUM || undefined })
   page = await browser.newPage({ baseURL, serviceWorkers: "block", hasTouch: true, viewport: { width: 390, height: 844 } })
   page.setDefaultTimeout(20000)
-  page.on("requestfailed", req => console.log("request failed", new URL(req.url()).pathname, req.failure()?.errorText))
+  page.on("request", req => {
+    if (req.isNavigationRequest() && new URL(req.url()).pathname === "/customers" && !started) {
+      started = performance.now()
+      stage("customers")
+    }
+  })
   page.on("response", res => {
     const path = new URL(res.url()).pathname
-    if (path === "/customers" || path.startsWith("/api/")) console.log(path, res.status())
+    if (["/login", "/api/auth/callback/oidc", "/customers", "/api/proxy/tenant/cashier-mode", "/api/proxy/customers"].includes(path)) {
+      stage(path + " " + res.status())
+    }
   })
-  page.on("console", msg => console.log("console", msg.type(), msg.location().lineNumber))
-  page.on("pageerror", error => console.log("page error", error.message.slice(0, 120)))
-  const { csrfToken } = await (await page.request.get("/api/auth/csrf")).json()
-  const login = await page.request.post("/api/auth/callback/credentials", {
-    form: { csrfToken, email: "pilot@tally.test", tenantId: shop, callbackUrl: "/customers" },
-    maxRedirects: 0,
-  })
-  expect(login.status()).toBe(302)
-  expect(new URL(login.headers().location, baseURL).pathname).toBe("/customers")
-  // Compile the development route before navigation. Next writes the runtime
-  // and page chunks on demand; a production deployment has these at startup.
-  const compiled = await page.request.get("/customers", { timeout: 60000, maxRedirects: 0 })
-  expect(compiled.status()).toBe(200)
-  await compiled.dispose()
-  await page.goto("/customers", { timeout: 60000 })
-  console.log("loaded", new URL(page.url()).pathname)
-  await page.getByText("青松商行", { exact: true }).first().click()
+  const first = page.getByText("青松商行", { exact: true }).first()
+  stage("sign-in")
+  if (production) {
+    const providers = await (await page.request.get("/api/auth/providers")).json()
+    expect(Object.keys(providers)).toEqual(["oidc"])
+    await page.goto("/login?callbackUrl=%2Fcustomers")
+    await page.getByRole("button", { name: "使用 Lurus 账户登录" }).click()
+    await page.waitForURL(url => url.pathname === "/customers" || url.pathname === "/api/auth/error")
+    expect(new URL(page.url()).pathname).toBe("/customers")
+  } else {
+    const { csrfToken } = await (await page.request.get("/api/auth/csrf")).json()
+    const login = await page.request.post("/api/auth/callback/credentials", {
+      form: { csrfToken, email: "pilot@tally.test", tenantId: shop, callbackUrl: "/customers" },
+      maxRedirects: 0,
+    })
+    expect(login.status()).toBe(302)
+    expect(new URL(login.headers().location, baseURL).pathname).toBe("/customers")
+    if (mode === "dev") {
+      const compiled = await page.request.get("/customers", { timeout: 60000, maxRedirects: 0 })
+      expect(compiled.status()).toBe(200)
+      await compiled.dispose()
+    }
+    await page.goto("/customers", { timeout: 60000 })
+  }
+  if (mode === "recovery") {
+    stage("retry")
+    await expect(page.getByRole("alert").filter({ hasText: "收银模式" })).toBeVisible()
+    await expect(first).toHaveCount(0)
+    const retry = page.getByRole("button", { name: "重试", exact: true })
+    if (process.env.TALLY_TEST_SCREENSHOT) await page.screenshot({ path: process.env.TALLY_TEST_SCREENSHOT + ".retry.png" })
+    await retry.tap()
+  }
+  await first.click()
   const panel = page.getByRole("region", { name: "客户记忆" })
-  await panel.getByRole("combobox").selectOption("payment_method")
+  const attribute = panel.getByRole("combobox")
+  await expect(attribute).toBeEnabled()
+  expect(started).toBeDefined()
+  timings.firstMs = elapsed()
+  stage("reload")
+  started = performance.now()
+  await page.reload()
+  await first.click()
+  await expect(attribute).toBeEnabled()
+  timings.reloadMs = elapsed()
+  await attribute.selectOption("payment_method")
+  stage("evidence")
+  started = performance.now()
   const call = page.waitForResponse(r => r.url().endsWith("/customer-memory/evidence"))
   await panel.getByRole("button", { name: "查询" }).click()
   const res = await call
@@ -55,8 +102,11 @@ try {
   expect(res.headers()["cache-control"]).toContain("no-store")
   await expect(panel).toContainText("月结30天")
   await expect(panel).toContainText(evidence)
+  timings.evidenceMs = elapsed()
+  stage("source")
   const sourceButton = panel.getByRole("button", { name: "查看来源" })
   const read = page.waitForResponse(r => r.url().endsWith("/customer-memory/source"))
+  started = performance.now()
   await sourceButton.tap()
   const source = await read
   expect(source.status()).toBe(200)
@@ -64,6 +114,7 @@ try {
   await expect(panel.locator("blockquote")).toHaveText("青松商行约定月结30天 📆")
   await expect(panel.locator("mark")).toHaveText("月结30天")
   await expect(panel.locator("time")).toBeVisible()
+  timings.sourceMs = elapsed()
   if (process.env.TALLY_TEST_SCREENSHOT) await page.screenshot({ path: process.env.TALLY_TEST_SCREENSHOT })
   await page.getByRole("button", { name: "关闭", exact: true }).tap()
   await expect(panel).toHaveCount(0)
@@ -72,7 +123,28 @@ try {
   await expect(panel).not.toContainText("月结30天")
   await page.keyboard.press("Escape")
   await expect(panel).toHaveCount(0)
-  await page.getByText("青松商行", { exact: true }).first().click()
+  if (mode === "recovery") {
+    // Simulate a complete document whose client runtime never starts.
+    // The recovery action must be present without any React handler.
+    stage("no-runtime")
+    const chunks = "**/_next/static/chunks/**"
+    let blocked = 0
+    await page.route(chunks, route => {
+      blocked++
+      return route.abort()
+    })
+    await page.reload()
+    expect(blocked).toBeGreaterThan(0)
+    await expect(first).toHaveCount(0)
+    const refresh = page.getByRole("link", { name: "刷新页面" })
+    await expect(refresh).toBeVisible()
+    await expect(refresh.locator("..")).toHaveCSS("opacity", "1")
+    if (process.env.TALLY_TEST_SCREENSHOT) await page.screenshot({ path: process.env.TALLY_TEST_SCREENSHOT + ".stalled.png" })
+    await page.unroute(chunks)
+    await refresh.tap()
+    stage("native-refresh")
+  }
+  await first.click()
   await panel.getByRole("combobox").selectOption("payment_method")
   await panel.getByRole("button", { name: "查询" }).click()
   await expect(sourceButton).toBeVisible()
@@ -88,19 +160,22 @@ try {
   await panel.getByRole("button", { name: "重新查询" }).tap()
   await expect(panel).toContainText("暂无相关记录")
   await expect(panel).not.toContainText(evidence)
+  console.log("REVIEW_RESULT", JSON.stringify(timings))
 } catch (error) {
+  stage("failed " + error.name)
   if (page && process.env.TALLY_TEST_SCREENSHOT) {
-    console.log("hydration", await page.evaluate(() => ({
+    stage("hydration " + JSON.stringify(await page.evaluate(() => ({
       ready: document.readyState,
       scripts: Array.from(document.scripts).filter(s => s.src).map(s => new URL(s.src).pathname),
       resources: performance.getEntriesByType("resource").filter(r => r.name.includes("/chunks/")).map(r => [new URL(r.name).pathname, r.transferSize]),
-    })).catch(() => "page unavailable"))
+    })).catch(() => "page unavailable")))
     await page.screenshot({ path: process.env.TALLY_TEST_SCREENSHOT + ".failure.png", timeout: 3000 }).catch(() => {})
   }
-  console.error("Browser check failed", error.message)
+  // Raw failures can include login URLs. Report only a stage and error type.
   process.exitCode = 1
 } finally {
   await browser?.close()
+  issuer?.close()
   server.close()
   await Promise.race([app.close(), new Promise(resolve => setTimeout(resolve, 2000))])
   process.exit(process.exitCode ?? 0)

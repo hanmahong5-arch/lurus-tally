@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, waitFor, fireEvent } from "@testing-library/react"
+import { renderToStaticMarkup } from "react-dom/server"
+import { act, render, screen, waitFor, fireEvent } from "@testing-library/react"
 
 const push = vi.fn()
 let path = "/dashboard"
@@ -17,7 +18,8 @@ vi.mock("@/lib/profile", () => ({
 let hasPin = true
 let readFails = false
 let tenant = "t1"
-const getCashierMode = vi.fn(async () => {
+const getCashierMode = vi.fn(async (signal?: AbortSignal) => {
+  signal?.throwIfAborted()
   if (readFails) throw new Error("down")
   return { has_pin: hasPin, tenant_id: tenant }
 })
@@ -27,12 +29,12 @@ vi.mock("@/lib/api/cashier-mode", async () => {
   const actual = await vi.importActual<typeof import("@/lib/api/cashier-mode")>("@/lib/api/cashier-mode")
   return {
     ...actual,
-    getCashierMode: () => getCashierMode(),
+    getCashierMode: (signal?: AbortSignal) => getCashierMode(signal),
     setCashierPin: (...a: unknown[]) => setCashierPin(...a),
     verifyCashierPin: (...a: unknown[]) => verifyCashierPin(...a),
   }
 })
-import { readCashierFlag, writeCashierFlag } from "@/lib/api/cashier-mode"
+import { CASHIER_MODE_EVENT, readCashierFlag, writeCashierFlag } from "@/lib/api/cashier-mode"
 
 /** Puts this device into cashier mode for the current shop. */
 function deviceOn(on = true) {
@@ -230,10 +232,85 @@ describe("CashierModeProvider and CashierModeContentGate", () => {
     expect(await screen.findByText("报表内容")).toBeInTheDocument()
   })
 
-  it("asks for a refresh, not an open page, when the read fails", async () => {
+  it("includes a delayed status and a native reload link before hydration", () => {
+    const html = renderToStaticMarkup(page())
+    expect(html).toContain("正在确认收银模式")
+    expect(html).toContain("刷新页面")
+    expect(html).not.toContain("报表内容")
+    expect(getCashierMode).not.toHaveBeenCalled()
+  })
+
+  it("lets a shop recover from a read failure in place without exposing the page", async () => {
     readFails = true
     render(page())
-    expect(await screen.findByText(/请刷新/)).toBeInTheDocument()
+    expect(await screen.findByRole("alert")).toHaveTextContent("收银模式")
+    expect(screen.queryByText("报表内容")).toBeNull()
+    readFails = false
+    fireEvent.click(screen.getByRole("button", { name: "重试" }))
+    expect(screen.queryByText("报表内容")).toBeNull()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(await screen.findByText("报表内容")).toBeInTheDocument()
+    expect(getCashierMode).toHaveBeenCalledTimes(2)
+  })
+
+  it("cancels a hung request and ignores a late no-PIN response after retry", async () => {
+    vi.useFakeTimers()
+    try {
+      deviceOn()
+      let release!: () => void
+      getCashierMode.mockImplementationOnce(() => new Promise((resolve) => {
+        release = () => resolve({ tenant_id: tenant, has_pin: false })
+      }))
+      render(page())
+      const signal = getCashierMode.mock.calls[0][0]!
+      expect(screen.getByRole("status")).toHaveTextContent("正在确认收银模式")
+      await act(async () => { await vi.advanceTimersByTimeAsync(8000) })
+      expect(signal.aborted).toBe(true)
+      expect(screen.queryByText("报表内容")).toBeNull()
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重试" })) })
+      await act(async () => { release() })
+      expect(getCashierMode).toHaveBeenCalledTimes(2)
+      expect(readCashierFlag(tenant)).toBe(true)
+      expect(screen.queryByText("报表内容")).toBeNull()
+      expect(screen.queryByRole("status")).toBeNull()
+      expect(screen.queryByRole("alert")).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("aborts superseded reads and cancels on unmount", () => {
+    getCashierMode.mockImplementationOnce(() => new Promise(() => {}))
+    getCashierMode.mockImplementationOnce(() => new Promise(() => {}))
+    const view = render(page())
+    act(() => { window.dispatchEvent(new Event(CASHIER_MODE_EVENT)) })
+    expect(getCashierMode.mock.calls[0][0]?.aborted).toBe(true)
+    expect(getCashierMode.mock.calls[1][0]?.aborted).toBe(false)
+    view.unmount()
+    expect(getCashierMode.mock.calls[1][0]?.aborted).toBe(true)
+  })
+
+  it("covers a previously open page immediately when a mode change cannot be checked", async () => {
+    render(page())
+    await screen.findByText("报表内容")
+    readFails = true
+    act(() => { window.dispatchEvent(new Event(CASHIER_MODE_EVENT)) })
+    expect(screen.queryByText("报表内容")).toBeNull()
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    expect(screen.queryByText("报表内容")).toBeNull()
+  })
+
+  it.each([
+    { tenant_id: "", has_pin: true },
+    { tenant_id: " t1", has_pin: false },
+    { tenant_id: "t1", has_pin: "false" },
+    { tenant_id: "t1" },
+  ])("fails closed for an invalid response %j", async (payload) => {
+    deviceOn()
+    getCashierMode.mockResolvedValueOnce(payload as { tenant_id: string; has_pin: boolean })
+    render(page())
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    expect(readCashierFlag(tenant)).toBe(true)
     expect(screen.queryByText("报表内容")).toBeNull()
   })
 

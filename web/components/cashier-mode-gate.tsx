@@ -37,10 +37,11 @@ interface CashierState {
   hasPin: boolean
   /** Keys this device's flag; "" until the first read comes back. */
   tenantId: string
-  /** The read failed and nothing is known yet: the page asks for a refresh. */
+  /** The latest read failed. Keep covered until a valid response arrives. */
   failed: boolean
 }
 
+const MODE_READ_TIMEOUT_MS = 8_000
 const UNKNOWN: CashierState = { enabled: null, hasPin: false, tenantId: "", failed: false }
 
 /** One GET per page: reads the state, re-reads when the mode changes. `skip` = a provider already does it. */
@@ -48,25 +49,40 @@ function useCashierModeLoader(skip: boolean): CashierState {
   const [state, setState] = useState<CashierState>(UNKNOWN)
   useEffect(() => {
     if (skip) return
-    const ctrl = new AbortController()
-    const load = () =>
-      getCashierMode(ctrl.signal)
-        .then((s) => {
-          if (ctrl.signal.aborted) return
-          const tenantId = s.tenant_id ?? ""
-          const hasPin = s.has_pin === true
-          // No PIN (never set, or reset by support) means no way to leave the mode: drop a stale flag.
-          if (tenantId !== "" && !hasPin) writeCashierFlag(tenantId, false)
-          setState({ enabled: tenantId !== "" && hasPin && readCashierFlag(tenantId), hasPin, tenantId, failed: false })
-        })
-        .catch(() => {
-          // A failed read is not "off": keep what we knew, or ask for a refresh.
-          if (!ctrl.signal.aborted) setState((prev) => (prev.enabled === null ? { ...UNKNOWN, failed: true } : prev))
-        })
+    let cancel = () => {}
+    const load = async () => {
+      cancel()
+      // A mode change invalidates any earlier "off" result immediately.
+      setState(UNKNOWN)
+      const ctrl = new AbortController()
+      const timeout = window.setTimeout(() => {
+        ctrl.abort()
+        setState({ ...UNKNOWN, failed: true })
+      }, MODE_READ_TIMEOUT_MS)
+      cancel = () => {
+        window.clearTimeout(timeout)
+        ctrl.abort()
+      }
+      try {
+        const { tenant_id: tenantId, has_pin: hasPin } = await getCashierMode(ctrl.signal)
+        if (ctrl.signal.aborted) return
+        if (typeof tenantId !== "string" || !tenantId || tenantId !== tenantId.trim() || typeof hasPin !== "boolean") {
+          setState({ ...UNKNOWN, failed: true })
+          return
+        }
+        // Only a confirmed PIN reset may remove the local flag.
+        if (!hasPin) writeCashierFlag(tenantId, false)
+        setState({ enabled: hasPin && readCashierFlag(tenantId), hasPin, tenantId, failed: false })
+      } catch {
+        if (!ctrl.signal.aborted) setState({ ...UNKNOWN, failed: true })
+      } finally {
+        window.clearTimeout(timeout)
+      }
+    }
     void load()
     window.addEventListener(CASHIER_MODE_EVENT, load)
     return () => {
-      ctrl.abort()
+      cancel()
       window.removeEventListener(CASHIER_MODE_EVENT, load)
     }
   }, [skip])
@@ -98,7 +114,7 @@ export function useCashierMode(retailOnly = false): { enabled: boolean | null; h
 }
 
 /**
- * Wraps the dashboard content. A retail shop sees nothing while the mode is unknown or on
+ * Wraps the dashboard content. A retail shop sees no back-office data while the mode is unknown or on
  * (except the POS paths), so a back-navigation or a typed URL can't flash back-office pages.
  */
 export function CashierModeContentGate({ children }: { children: ReactNode }) {
@@ -109,12 +125,31 @@ export function CashierModeContentGate({ children }: { children: ReactNode }) {
   if (shared.enabled === false) return <>{children}</>
   if (shared.failed) {
     return (
-      <div role="alert" className="p-6 text-sm text-muted-foreground">
-        暂时读不到收银模式的状态，请刷新页面。
+      <div className="space-y-3 p-6 text-sm text-muted-foreground">
+        <p role="alert">暂时无法确认收银模式，后台内容已隐藏。请检查网络后重试。</p>
+        <Button
+          type="button"
+          variant="outline"
+          className="min-h-11"
+          onClick={() => window.dispatchEvent(new Event(CASHIER_MODE_EVENT))}
+        >
+          重试
+        </Button>
       </div>
     )
   }
-  return null
+  if (shared.enabled) return null
+  // Render the fallback in the initial HTML. A CSS delay avoids a flash on
+  // fast reads and the native reload link works even if hydration stalls.
+  return (
+    <div
+      className="animate-fade-in p-6 text-sm text-muted-foreground"
+      style={{ animationDelay: "300ms", animationFillMode: "backwards" }}
+    >
+      <p role="status">正在确认收银模式…</p>
+      <a className="inline-flex min-h-11 items-center underline underline-offset-4" href="">刷新页面</a>
+    </div>
+  )
 }
 
 /** Tells the POS header that the mode could not be read, since its buttons are hidden meanwhile. */

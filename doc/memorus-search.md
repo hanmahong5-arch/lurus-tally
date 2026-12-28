@@ -129,3 +129,38 @@ A matched response contains exactly status, evidence_id, value, content and effe
 
 
 **测试边界**　Next 开发模式首次按需编译时曾间歇出现页面外框已显示、客户列表未发请求。脚本现在先请求一次页面完成编译，再进行浏览器导航，不自动重试交互。连续 4 次通过只覆盖预编译后的开发路由。上线前需在预发布环境使用实际 SSO 和生产静态资源单独验证首次访问。设置截图路径时，失败截图会保存在同路径追加 `.failure.png` 的文件中。
+
+
+### 第 84 轮 · 首访和恢复 / First navigation and recovery
+
+先在 web 目录安装固定依赖并执行生产构建。每次生产模式测试均启动独立的本机身份服务、Next 服务器、Chromium、Go 测试后端和 SQLite Memorus。使用合成店主走登录页、OIDC 授权码、PKCE、JWKS 和 Tally JWT 中间件。生产构建中只允许 OIDC 提供方。门店映射、店主角色、客户目录、审计与部分业务接口仍为测试替身。不要将测试身份服务放入部署配置。
+
+```powershell
+Set-Location web
+bun install --frozen-lockfile
+$env:NEXT_PUBLIC_MEMORUS_REVIEW = "true"
+bun run build
+if ($LASTEXITCODE) { throw "build failed" }
+Set-Location ..
+$env:TALLY_TEST_REVIEW_BROWSER = "1"
+$env:TALLY_TEST_MEMORUS_SERVER = 'C:\path\to\memorus-server.exe'
+$env:TALLY_TEST_REVIEW_MODE = "production"
+go test -v -count=20 ./internal/adapter/handler/ai -run '^TestCustomerReviewBrowser$' | Tee-Object -FilePath "$env:TEMP/review84-production.log"
+if ($LASTEXITCODE) { throw "one or more browser trials failed" }
+```
+
+| TALLY_TEST_REVIEW_MODE | 场景 | 观察重点 |
+|---|---|---|
+| production | 生产构建，首次打开客户页前无预请求 | 登录回调、首次可操作、重新加载、查询及来源复核 |
+| recovery | 生产构建，先让收银模式接口返回一次 503，再单独模拟客户端脚本不可用 | 先隐藏客户内容。点重试后恢复。脚本不可用时可以用原生链接刷新 |
+| cold | 开发模式，浏览器触发客户路由编译 | 区分编译、页面加载和接口请求。编译缓存可能存在 |
+| dev（默认） | 开发模式，先编译客户路由 | 重复验证功能，排除首次路由编译时间 |
+
+先完成 production 和 recovery，再运行开发模式。开发服务器会修改 .next 目录，重新进入生产测试前需重建。收银模式读取超过 8 秒时中止并提示重试。状态未知、响应不完整或失败期间，零售后台页面保持隐藏。该设备的收银模式只用于遮挡界面，访问控制仍由后端执行。
+
+Run one mode at a time. Service workers are disabled in these browser checks. The production test uses compiled Next assets under a local Node server, not the deployed image, external IdP, physical phone or a production database. Each REVIEW_RESULT records elapsed milliseconds from the customer document request to an enabled attribute selector after opening the first customer, then a reload to that same point. Evidence and source intervals include the interaction and UI assertions. The initial login, model calls and server startup are outside these timings. Recovery adds the deliberate retry and must be reported separately.
+
+
+[服务不可用时重试](customer-review-retry.png) · [脚本未启动时刷新](customer-review-stalled.png)
+
+复测批次使用各自的日志文件。在 Memorus 仓库根目录执行 `python scripts/bench/tally_review.py production 20 <log> <report.json>` 汇总完整串行日志。分别替换模式、次数和路径。失败及跳过保留在总次数中，计时统计只包含完成的操作。每组至少 20 次成功才计算 p95。单一合成客户路径不能代表真实用户成功率。
