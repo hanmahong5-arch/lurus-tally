@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"github.com/hanmahong5-arch/lurus-tally/internal/pkg/httpx"
 )
 
@@ -43,19 +45,29 @@ func retryDelay(header http.Header) time.Duration {
 
 // Add preserves the legacy 2xx acknowledgement and local echo (no receipt ID).
 func (c *Client) Add(ctx context.Context, userID, content string, meta map[string]any) (*Memory, error) {
-	return c.add(ctx, userID, content, meta, false)
+	return c.add(ctx, userID, content, meta, "", "")
 }
 
 // AddLog appends a log entry. Only HTTP 201 with a valid receipt ID succeeds.
 func (c *Client) AddLog(ctx context.Context, userID, content string, meta map[string]any) (*Memory, error) {
-	if !utf8.ValidString(userID) || strings.TrimSpace(userID) != userID || userID == "" ||
-		!utf8.ValidString(content) || strings.TrimSpace(content) == "" {
-		return nil, fmt.Errorf("%w: invalid log scope or content", ErrUnavailable)
-	}
-	return c.add(ctx, userID, content, meta, true)
+	return c.add(ctx, userID, content, meta, "log", "")
 }
 
-func (c *Client) add(ctx context.Context, userID, content string, meta map[string]any, logMode bool) (*Memory, error) {
+// AddLogOnce submits a caller-owned event key exactly once per invocation.
+// Persist the key with the original event before calling this method.
+func (c *Client) AddLogOnce(ctx context.Context, userID, content string, meta map[string]any, key string) (*Memory, error) {
+	id, err := uuid.Parse(key)
+	if err != nil || id.Version() != 4 || id.Variant() != uuid.RFC4122 || id.String() != key {
+		return nil, fmt.Errorf("%w: invalid idempotency key", ErrUnavailable)
+	}
+	return c.add(ctx, userID, content, meta, "log_once", key)
+}
+
+func (c *Client) add(ctx context.Context, userID, content string, meta map[string]any, mode, key string) (*Memory, error) {
+	if mode != "" && (!utf8.ValidString(userID) || strings.TrimSpace(userID) != userID || userID == "" ||
+		!utf8.ValidString(content) || strings.TrimSpace(content) == "") {
+		return nil, fmt.Errorf("%w: invalid log scope or content", ErrUnavailable)
+	}
 	if c.slots != nil {
 		select {
 		case <-ctx.Done():
@@ -68,8 +80,8 @@ func (c *Client) add(ctx context.Context, userID, content string, meta map[strin
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	body := map[string]any{"content": content, "user_id": userID}
-	if logMode {
-		body["mode"] = "log"
+	if mode != "" {
+		body["mode"] = mode
 	}
 	if len(meta) > 0 {
 		body["metadata"] = meta
@@ -82,7 +94,11 @@ func (c *Client) add(ctx context.Context, userID, content string, meta map[strin
 	if err != nil {
 		return nil, fmt.Errorf("%w: create request", ErrUnavailable)
 	}
+	// A rewindable request with Idempotency-Key could be replayed by net/http.
 	req.GetBody = nil
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-API-Key", c.apiKey)
 	resp, err := c.writes.Do(req)
@@ -96,6 +112,9 @@ func (c *Client) add(ctx context.Context, userID, content string, meta map[strin
 		return nil, ErrWriteUnknown
 	}
 	defer resp.Body.Close()
+	if key != "" && resp.StatusCode == http.StatusConflict {
+		return nil, classifyWriteConflict(resp.Body)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8192))
 		switch {
@@ -108,7 +127,7 @@ func (c *Client) add(ctx context.Context, userID, content string, meta map[strin
 		}
 	}
 	result := &Memory{UserID: userID, Content: content, Metadata: meta, CreatedAt: time.Now().UTC()}
-	if !logMode {
+	if mode == "" {
 		if _, err := io.Copy(io.Discard, resp.Body); err != nil {
 			return nil, ErrWriteUnknown
 		}
@@ -146,4 +165,44 @@ func (c *Client) add(ctx context.Context, userID, content string, meta map[strin
 		}
 	}
 	return result, nil
+}
+
+// ErrWriteConflict indicates a permanent key conflict. Do not change the
+// payload, issue another key for the same event, or fall back to AddLog.
+var ErrWriteConflict = fmt.Errorf("%w: log key conflict", ErrUnavailable)
+
+// HistoryPending identifies a committed row awaiting history reconciliation.
+// The receipt ID must stay out of logs and error strings.
+type HistoryPending struct {
+	StoredID string
+}
+
+func (*HistoryPending) Error() string { return "memorus history pending" }
+func (*HistoryPending) Unwrap() error { return ErrWriteUnknown }
+
+func classifyWriteConflict(body io.Reader) error {
+	const limit = 8192
+	raw, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil || len(raw) > limit || !utf8.Valid(raw) {
+		return ErrWriteUnknown
+	}
+	envelope, err := objectFields(raw, 1)
+	if err != nil {
+		return ErrWriteUnknown
+	}
+	fields, err := objectFields(envelope["error"], 3)
+	var code int
+	var message string
+	if err != nil || json.Unmarshal(fields["code"], &code) != nil || code != http.StatusConflict ||
+		json.Unmarshal(fields["message"], &message) != nil || strings.TrimSpace(message) == "" {
+		return ErrWriteUnknown
+	}
+	if len(fields) == 2 {
+		return ErrWriteConflict
+	}
+	var storedID string
+	if json.Unmarshal(fields["stored_id"], &storedID) != nil || !validHandoffIDs([]string{storedID}) {
+		return ErrWriteUnknown
+	}
+	return &HistoryPending{StoredID: storedID}
 }

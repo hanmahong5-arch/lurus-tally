@@ -17,6 +17,28 @@ TALLY_TEST_MEMORUS_SERVER=/absolute/path/to/memorus-server go test -count=1 -v .
 The live test launches three loopback processes in sequence against one temporary SQLite store. It writes a synthetic customer preference, kills and restarts the server, verifies scoped recall, other-shop and other-customer misses, pre-write history and rejected credentials, then deletes and checks absence before and after another restart. It does not measure backup erasure or answer quality.
 
 
+## 按事件键追加 / Idempotent log append
+
+仅在服务端已支持 `mode=log_once` 且代理保留 `Idempotency-Key` 后调用
+`AddLogOnce(ctx, userID, content, meta, key)`。业务端首次提交前需为事件生成并持久保存
+小写标准 UUIDv4 和原始载荷。人工核对后若需再次提交，必须保留原租户、用户、来源、
+正文、元数据和事件键。不要改用新键、普通日志或其他协议。停用此接口前先核对未决事件。
+不要在日志中记录事件键、回执 ID 或请求正文。
+
+和 `AddLog` 共用并发限制、严格的 201 回执校验和禁止自动重试的传输。收到合法的
+409 错误且没有 `stored_id` 时，`errors.Is(err, ErrWriteConflict)` 表示永久冲突。
+如有有效回执，使用 `var pending *HistoryPending` 和 `errors.As(err, &pending)` 取得
+`pending.StoredID` 供原授权范围内核对历史。此时也匹配 `ErrWriteUnknown`。
+无法验证的 409 同样按未决处理。以上错误都支持 `IsUnavailable`。
+
+Deploy a server supporting `log_once` and verify proxy header forwarding before opting in.
+Persist a canonical UUIDv4 and the original event before the first call. Use the same
+identity, payload and key for any explicitly reconciled resubmission. The client shares
+the write limiter and does not retry, redirect or fall back. A valid 409 without a stored
+ID maps to permanent `ErrWriteConflict`. A valid stored ID maps to `*HistoryPending`
+and `ErrWriteUnknown`. Reconcile only within the original scope and keep identifiers
+out of logs. Ordinary `Add` and `AddLog` do not send this header.
+
 ## 日志导入与写入并发 / Log imports and write pacing
 
 多个导入任务应共享同一客户端。用 `Config.WriteConcurrency` 限制 `Add` 和 `AddLog` 的合计在途数，默认 0 不设限。客户端排队时间用调用方的 context 控制。租户内所有产品、密钥和实例的并发仍要合计规划。这里只新增 Go 接口，未修改线上配置。
@@ -24,7 +46,7 @@ The live test launches three loopback processes in sequence against one temporar
 追加独立事件用 `AddLog`，保存返回的 `Memory.ID`。重复提交同一内容会产生两条记录。原有 `Add` 继续返回本地回显，不提供 ID。HTTP 429 通过 `WriteRejected` 返回等待时间，先降并发再考虑有限重试。超时断连、部分提交和不可信回执会返回 `ErrWriteUnknown`，请按原账户与事件核对后再决定是否补写。两种错误均支持 `IsUnavailable`，写入不会自动重试或跟随重定向。
 
 Use one long-lived client per credential. Set `Config.WriteConcurrency` to a
-positive number (1?65535) to share a limit across `Add` and `AddLog` requests
+positive number (1?65535) to share a limit across `Add`, `AddLog` and `AddLogOnce` requests
 on that client. Zero keeps the previous unbounded behavior. This is a Go
 client setting. No production configuration is changed. Set a caller
 deadline to bound queue time. HTTP timeout starts after admission. Reads
