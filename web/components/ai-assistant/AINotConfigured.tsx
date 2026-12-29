@@ -11,7 +11,14 @@ import { SEED_TRIAL } from "@/lib/billing/plans"
  * area — no error bubble, no retry loop — and tells the shop owner what the
  * assistant does, how to get it, and that search still works.
  */
-export function AINotConfigured({ reason = "not_configured" }: { reason?: "not_configured" | "not_entitled" }) {
+export function AINotConfigured({ reason = "not_configured" }: { reason?: "not_configured" | "not_entitled" | "denied" }) {
+  if (reason === "denied") {
+    return (
+      <p role="status" className="p-4 text-center text-sm text-muted-foreground">
+        当前无法访问 AI 助手，请核对登录状态和门店权限。
+      </p>
+    )
+  }
   const notEntitled = reason === "not_entitled"
   return (
     <div

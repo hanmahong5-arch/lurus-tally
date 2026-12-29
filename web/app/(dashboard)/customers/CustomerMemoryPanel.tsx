@@ -109,9 +109,30 @@ function Correction({
   )
 }
 
+// Request deadlines are independent of the one-minute proof lifetime.
+// Release the UI even if the transport ignores abort. A late completion
+// must never release the next request or publish its predecessor's proof.
+function startRequest(request: { current: AbortController | null }, onTimeout: () => void) {
+  const controller = new AbortController()
+  request.current = controller
+  const deadline = window.setTimeout(() => {
+    if (request.current !== controller) return
+    controller.abort()
+    onTimeout()
+  }, 10_000)
+
+  function finish() {
+    window.clearTimeout(deadline)
+    controller.signal.removeEventListener("abort", finish)
+    if (request.current === controller) request.current = null
+  }
+  controller.signal.addEventListener("abort", finish)
+  return { controller, finish }
+}
+
 function Handoff({ tenantId, customer }: { tenantId: string; customer: CustomerItem }) {
   const [code, setCode] = useState("")
-  const [state, setState] = useState<Supported | "loading" | "empty" | "lost" | "stale" | "denied" | "error" | null>(null)
+  const [state, setState] = useState<Supported | "loading" | "empty" | "lost" | "stale" | "denied" | "error" | "timeout" | null>(null)
   const request = useRef<AbortController | null>(null)
   const expiry = useRef<number | undefined>(undefined)
 
@@ -139,8 +160,7 @@ function Handoff({ tenantId, customer }: { tenantId: string; customer: CustomerI
 
   async function verify(claim = false) {
     if ((!claim && !validRevision(code)) || request.current || document.hidden) return
-    const controller = new AbortController()
-    request.current = controller
+    const { controller, finish } = startRequest(request, () => setState(claim ? "lost" : "timeout"))
     setCode("")
     setState("loading")
     window.clearTimeout(expiry.current)
@@ -153,7 +173,7 @@ function Handoff({ tenantId, customer }: { tenantId: string; customer: CustomerI
         setState(error instanceof ApiError && [401, 403].includes(error.status) ? "denied" : claim ? "lost" : "error")
       }
     } finally {
-      if (request.current === controller) request.current = null
+      finish()
     }
   }
 
@@ -197,6 +217,7 @@ function Handoff({ tenantId, customer }: { tenantId: string; customer: CustomerI
         {state === "lost" && <p>未能确认领取结果，交接可能已被领取。请联系发送方核实。</p>}
         {state === "stale" && <p>交接已失效，请向发送方重新确认。</p>}
         {state === "denied" && <p>无权核验，请确认店主身份。</p>}
+        {state === "timeout" && <p>核验超时，请重新粘贴交接码后再试。</p>}
         {state === "error" && <p>核验失败，请检查网络和服务后重新粘贴交接码。</p>}
         {state && typeof state === "object" && (
           <div className="space-y-2 rounded-md bg-muted/50 p-3">
@@ -242,7 +263,7 @@ function ForgetReview({ tenantId, customer, attribute, cancel, confirm }: {
   )
 }
 
-type Result = ForgetReceipt | "confirm-forget" | "forgetting" | "forget-unknown" | Evidence | Source | (Supported & { verified: true }) | "loading" | "saving" | "unknown" | "denied" | "error" | null
+type Result = ForgetReceipt | "confirm-forget" | "forgetting" | "forget-unknown" | Evidence | Source | (Supported & { verified: true }) | "loading" | "saving" | "unknown" | "denied" | "error" | "timeout" | null
 
 function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerItem }) {
   const customerId = customer.id
@@ -280,8 +301,7 @@ function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerIt
 
   async function forget() {
     if (!attribute || request.current || document.hidden || result !== "confirm-forget") return
-    const controller = new AbortController()
-    request.current = controller
+    const { controller, finish } = startRequest(request, () => setResult("forget-unknown"))
     setResult("forgetting")
     try {
       const receipt = await forgetCustomerEvidence(tenantId, customerId, attribute, controller.signal)
@@ -291,16 +311,15 @@ function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerIt
       const denied = error instanceof ApiError && [401, 403].includes(error.status)
       setResult(denied ? "denied" : "forget-unknown")
     } finally {
-      if (request.current === controller) request.current = null
+      finish()
     }
   }
 
   async function review(expected?: Supported | { current: Matched; value: string }) {
     if (!attribute || request.current || document.hidden) return
     if (!expected) window.clearTimeout(expiry.current)
-    const controller = new AbortController()
-    request.current = controller
     const saving = expected && "current" in expected
+    const { controller, finish } = startRequest(request, () => setResult(saving ? "unknown" : "timeout"))
     setResult(saving ? "saving" : "loading")
     try {
       const response = saving
@@ -315,7 +334,7 @@ function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerIt
       const denied = error instanceof ApiError && [401, 403].includes(error.status)
       setResult(denied ? "denied" : saving ? "unknown" : "error")
     } finally {
-      if (request.current === controller) request.current = null
+      finish()
     }
   }
 
@@ -369,6 +388,7 @@ function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerIt
         {result === "saving" && <p>正在更正并核实，请勿重复提交。</p>}
         {result === "unknown" && <p>更正结果未核实，请重新查询后再决定，避免重复提交。</p>}
         {result === "denied" && <p className="text-destructive">无法查看，请确认登录状态和店主权限。</p>}
+        {result === "timeout" && <p>查询超时，暂时无法核实。请重新查询。</p>}
         {result === "error" && <p className="text-destructive">暂时无法核实，请稍后重试。</p>}
         {result && typeof result === "object" && result.status !== "online_checked" && (result.status === "supported" || result.status === "matched" ? (
           <div className="space-y-2 rounded-md bg-muted/50 p-3">

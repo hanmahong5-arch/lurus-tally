@@ -4,8 +4,8 @@
 //   - Before sending to LLM: search memorus for relevant past context
 //   - After LLM responds: asynchronously write a summary back to memorus
 //
-// Degradation contract: if memorus is unavailable, both paths silently skip —
-// the AI Drawer continues working without memory context.
+// Chat continues when memory fails. The terminal event reports recall
+// separately from the asynchronous write path.
 package ai
 
 import (
@@ -231,37 +231,65 @@ const customerMemoryFetch = 30
 // memories skip the relative score floor (they are on topic by construction);
 // superseded values are still dropped.
 func AugmentWithCustomerMemory(mc MemoryClient, ctx context.Context, userID, userMessage string, customer *CustomerRef) string {
-	out, _ := recallMemories(mc, ctx, userID, userMessage, customer)
+	out, _, _ := recallMemories(mc, ctx, userID, userMessage, customer)
 	return out
 }
 
-// recallMemories is AugmentWithCustomerMemory that also returns how many
-// memories went into the prompt.
-func recallMemories(mc MemoryClient, ctx context.Context, userID, userMessage string, customer *CustomerRef) (string, int) {
+// RecallStatus describes the initial chat context only. Used means that
+// context reached the prompt. Empty means no usable match in a completed
+// lookup. Neither is evidence of a write or of the model citing a source.
+type RecallStatus string
+
+const (
+	RecallUsed        RecallStatus = "used"
+	RecallEmpty       RecallStatus = "empty"
+	RecallPartial     RecallStatus = "partial"
+	RecallUnavailable RecallStatus = "unavailable"
+	RecallTimeout     RecallStatus = "timeout"
+	RecallDisabled    RecallStatus = "disabled"
+)
+
+func recallMemories(mc MemoryClient, ctx context.Context, userID, userMessage string, customer *CustomerRef) (string, int, RecallStatus) {
 	if mc == nil || strings.TrimSpace(userID) == "" {
-		return userMessage, 0
+		return userMessage, 0, RecallDisabled
 	}
 	// Memories are kept per shop and may hold purchase prices the owner said
 	// earlier; a caller without cost.view gets no recall at all.
 	if costHidden(ctx) {
-		return userMessage, 0
+		return userMessage, 0, RecallDisabled
 	}
 	memories, err := mc.Search(ctx, userID, userMessage, memorySearchLimit)
 	countMemoryOp(memOpRecall, err)
 	if err != nil {
-		return userMessage, 0
+		switch {
+		case errors.Is(err, memorusclient.ErrPartialRecall):
+			return userMessage, 0, RecallPartial
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(ctx.Err(), context.DeadlineExceeded):
+			return userMessage, 0, RecallTimeout
+		default:
+			return userMessage, 0, RecallUnavailable
+		}
 	}
+	status := RecallUsed
 	if customer != nil {
 		subject := CustomerSubject(customer.ID)
 		own, typed := scopedFacts(mc, ctx, userID, subject, nil)
 		memories = searchNotes(memories, userID, "", typed)
-		if fs, ok := mc.(FilteredSearcher); ok {
+		fs, ok := mc.(FilteredSearcher)
+		// An empty, verified object returns a non-nil set of zero IDs.
+		// A missing or rejected object cannot support a negative claim.
+		if typed == nil || !ok {
+			status = RecallPartial
+		}
+		if ok {
 			var rows []memorusclient.Memory
 			rows, err = fs.SearchWithFilter(ctx, userID, userMessage, customerMemoryFetch,
 				map[string]string{MemorySubjectKey: subject})
 			countMemoryOp(memOpRecall, err)
 			if err == nil {
 				own = append(own, searchNotes(rows, userID, subject, typed)...)
+			} else {
+				status = RecallPartial
 			}
 		}
 		memories = customerMemories(own, memories, subject, customer.Name)
@@ -275,9 +303,12 @@ func recallMemories(mc MemoryClient, ctx context.Context, userID, userMessage st
 		memories = relevantMemories(general)
 	}
 	if len(memories) == 0 {
-		return userMessage, 0
+		if status != RecallPartial {
+			status = RecallEmpty
+		}
+		return userMessage, 0, status
 	}
-	return AugmentMessagesWithMemory(memories, userMessage), len(memories)
+	return AugmentMessagesWithMemory(memories, userMessage), len(memories), status
 }
 
 // customerMemories merges the customer's own memories (first) with the

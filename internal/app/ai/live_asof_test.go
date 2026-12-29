@@ -88,7 +88,7 @@ func TestLive_AsOfDates(t *testing.T) {
 	t.Logf("=== LIVE as-of dates: model=%s repeat=%d today=%s ===", model, repeat, today.Format("2006-01-02 Mon"))
 	for r := 0; r < repeat; r++ {
 		for _, c := range cases {
-			msgs := o.withMemoryPolicy(buildMessages(ChatInput{TenantID: uuid.New(), UserMessage: c.q}))
+			msgs := o.withMemoryPolicy(buildMessages(ChatInput{TenantID: uuid.New(), UserMessage: c.q}), RecallEmpty)
 			resp, cerr := cli.Chat(context.Background(), model, msgs, tools)
 			got, asOf := "NONE", ""
 			if cerr != nil {

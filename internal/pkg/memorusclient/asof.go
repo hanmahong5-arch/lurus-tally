@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,38 @@ import (
 // ErrPartialRecall indicates a successful search with incomplete index coverage.
 // It also matches ErrUnavailable so existing callers skip the entire result.
 var ErrPartialRecall = fmt.Errorf("%w: partial recall", ErrUnavailable)
+
+// Keep the deadline without exposing transport errors containing query URLs.
+func recallFailure(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %w", ErrUnavailable, context.DeadlineExceeded)
+	}
+	return ErrUnavailable
+}
+
+func recallStatus(resp *http.Response) error {
+	switch resp.StatusCode {
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+		return recallFailure(context.DeadlineExceeded)
+	case http.StatusPartialContent:
+		return ErrPartialRecall
+	case http.StatusOK:
+	default:
+		if err := classifyStatus(resp.StatusCode); err != nil {
+			return err
+		}
+		return ErrUnavailable
+	}
+	for _, value := range resp.Header.Values("X-Memorus-Recall") {
+		for token := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "partial") {
+				return ErrPartialRecall
+			}
+		}
+	}
+
+	return nil
+}
 
 // SearchAsOf is SearchWithFilter over the facts that held at asOf: memorus
 // returns only memories written by then and not yet replaced then
@@ -79,22 +112,12 @@ func (c *Client) search(ctx context.Context, userID, query string, limit int, me
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: search transport", ErrUnavailable)
+		return nil, recallFailure(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if err := classifyStatus(resp.StatusCode); err != nil {
+	if err := recallStatus(resp); err != nil {
 		return nil, err
 	}
-
-	// A partial batch cannot prove that a preference is absent or current.
-	for _, value := range resp.Header.Values("X-Memorus-Recall") {
-		for token := range strings.SplitSeq(value, ",") {
-			if strings.EqualFold(strings.TrimSpace(token), "partial") {
-				return nil, ErrPartialRecall
-			}
-		}
-	}
-
 	var envelope struct {
 		Results []struct {
 			ID        string         `json:"id"`
@@ -107,8 +130,11 @@ func (c *Client) search(ctx context.Context, userID, query string, limit int, me
 		} `json:"results"`
 	}
 	decoder := json.NewDecoder(resp.Body)
-	if decoder.Decode(&envelope) != nil || envelope.Results == nil || decoder.Decode(new(any)) != io.EOF {
-		return nil, fmt.Errorf("%w: decode search response", ErrUnavailable)
+	if err := decoder.Decode(&envelope); err != nil {
+		return nil, recallFailure(err)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF || envelope.Results == nil {
+		return nil, recallFailure(err)
 	}
 	out := make([]Memory, 0, len(envelope.Results))
 	for _, r := range envelope.Results {

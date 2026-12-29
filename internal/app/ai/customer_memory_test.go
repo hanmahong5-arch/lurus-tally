@@ -284,13 +284,13 @@ func TestAugmentWithCustomerMemory_LabelsTheCustomersOwnNotes(t *testing.T) {
 
 func TestWithMemoryPolicy_OnlyWhenMemoryIsOn(t *testing.T) {
 	msgs := func() []llmclient.Message { return buildMessages(ChatInput{UserMessage: "hi"}) }
-	off := (&Orchestrator{}).withMemoryPolicy(msgs())
+	off := (&Orchestrator{}).withMemoryPolicy(msgs(), RecallUsed)
 	if strings.Contains(off[0].Content.(string), "MEMORY:") {
 		t.Fatal("without memory the prompt must not promise to remember")
 	}
-	on := (&Orchestrator{memory: &filteringMemory{}}).withMemoryPolicy(msgs())
-	if !strings.Contains(on[0].Content.(string), "never say you cannot record") {
-		t.Fatal("with memory the prompt must say facts are remembered")
+	on := (&Orchestrator{memory: &filteringMemory{}}).withMemoryPolicy(msgs(), RecallUsed)
+	if policy := on[0].Content.(string); !strings.Contains(policy, "saved=true") || strings.Contains(policy, "saved automatically") || strings.Contains(policy, "never say you cannot record") {
+		t.Fatal("only a positive tool receipt can confirm a save")
 	}
 	if strings.Contains(systemPrompt, "MEMORY:") {
 		t.Fatal("the shared constant must stay unchanged")

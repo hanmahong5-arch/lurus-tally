@@ -56,6 +56,22 @@ describe("CustomerMemoryPanel payment handoff", () => {
     vi.unstubAllGlobals()
   })
 
+  it.each([true, false])("bounds handoff waiting without repeating a claim (%s)", async (claim) => {
+    vi.useFakeTimers()
+    vi.stubEnv("NEXT_PUBLIC_MEMORUS_INBOX", "true")
+    let late!: (response: Response) => void
+    fetchMock.mockReturnValueOnce(new Promise<Response>(resolve => { late = resolve }))
+    openHandoff()
+    if (claim) fireEvent.click(screen.getByRole("button", { name: /领取并核验/ }))
+    else submit()
+    act(() => vi.advanceTimersByTime(10_000))
+    await act(async () => late(Response.json(supported)))
+    expect(screen.getByText(claim ? /未能确认领取结果/ : /核验超时/)).toBeVisible()
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expectNoProof()
+  })
+
   it("never claims on open or while a manual code is present", () => {
     vi.stubEnv("NEXT_PUBLIC_MEMORUS_INBOX", "true")
     openHandoff()

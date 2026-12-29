@@ -68,6 +68,21 @@ func (c *Client) add(ctx context.Context, userID, content string, meta map[strin
 		!utf8.ValidString(content) || strings.TrimSpace(content) == "") {
 		return nil, fmt.Errorf("%w: invalid log scope or content", ErrUnavailable)
 	}
+	body := map[string]any{"content": content, "user_id": userID}
+	if mode != "" {
+		body["mode"] = mode
+	}
+	if len(meta) > 0 {
+		body["metadata"] = meta
+	}
+	return postMemory(c, ctx, body, key, func(resp *http.Response) (*Memory, error) {
+		return readMemoryAck(resp, userID, content, meta, mode)
+	})
+}
+
+// Both fact writes and log appends use the same bounded, single-attempt
+// transport. Hold the slot until the response has been consumed.
+func postMemory[T any](c *Client, ctx context.Context, body map[string]any, key string, read func(*http.Response) (*T, error)) (*T, error) {
 	if c.slots != nil {
 		select {
 		case <-ctx.Done():
@@ -78,13 +93,6 @@ func (c *Client) add(ctx context.Context, userID, content string, meta map[strin
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	body := map[string]any{"content": content, "user_id": userID}
-	if mode != "" {
-		body["mode"] = mode
-	}
-	if len(meta) > 0 {
-		body["metadata"] = meta
 	}
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -126,6 +134,10 @@ func (c *Client) add(ctx context.Context, userID, content string, meta map[strin
 			return nil, classifyStatus(resp.StatusCode)
 		}
 	}
+	return read(resp)
+}
+
+func readMemoryAck(resp *http.Response, userID, content string, meta map[string]any, mode string) (*Memory, error) {
 	result := &Memory{UserID: userID, Content: content, Metadata: meta, CreatedAt: time.Now().UTC()}
 	if mode == "" {
 		if _, err := io.Copy(io.Discard, resp.Body); err != nil {

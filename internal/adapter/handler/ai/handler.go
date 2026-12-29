@@ -170,7 +170,7 @@ const (
 //
 //	event: chunk  data: {"content":"..."}
 //	event: plan   data: {Plan JSON}
-//	event: done   data: {"finish_reason":"stop"}
+//	event: done   data: {"finish_reason":"stop","recall_status":"used"}
 //	event: error  data: {"error":"..."}
 func (h *Handler) Chat(c *gin.Context) {
 	tenantID := middleware.GetTenantID(c)
@@ -251,7 +251,12 @@ func (h *Handler) Chat(c *gin.Context) {
 		writeSSE(sseEventPlan, string(b))
 	}
 
-	b, _ := json.Marshal(map[string]string{"finish_reason": "stop"})
+	done := map[string]string{"finish_reason": "stop"}
+	switch out.RecallStatus {
+	case appai.RecallUsed, appai.RecallEmpty, appai.RecallPartial, appai.RecallUnavailable, appai.RecallTimeout, appai.RecallDisabled:
+		done["recall_status"] = string(out.RecallStatus)
+	}
+	b, _ := json.Marshal(done)
 	writeSSE(sseEventDone, string(b))
 
 	// Drain the response writer.

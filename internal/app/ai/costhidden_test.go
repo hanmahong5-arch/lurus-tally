@@ -101,11 +101,11 @@ func (m *searchCountMemory) Add(context.Context, string, string, map[string]any)
 // cost-hidden caller gets no recall at all.
 func TestRecallMemories_SkippedForCostHidden(t *testing.T) {
 	mem := &searchCountMemory{}
-	out, n := recallMemories(mem, WithCostHidden(context.Background()), "shop", "螺丝多少钱", nil)
-	if mem.searches != 0 || n != 0 || out != "螺丝多少钱" {
+	out, n, status := recallMemories(mem, WithCostHidden(context.Background()), "shop", "螺丝多少钱", nil)
+	if status != RecallDisabled || mem.searches != 0 || n != 0 || out != "螺丝多少钱" {
 		t.Fatalf("searches=%d n=%d out=%q", mem.searches, n, out)
 	}
-	if _, n := recallMemories(mem, context.Background(), "shop", "螺丝多少钱", nil); mem.searches != 1 || n == 0 {
+	if _, n, status := recallMemories(mem, context.Background(), "shop", "螺丝多少钱", nil); status != RecallUsed || mem.searches != 1 || n == 0 {
 		t.Fatalf("cost viewers keep recall: searches=%d n=%d", mem.searches, n)
 	}
 }

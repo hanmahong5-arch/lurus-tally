@@ -2,13 +2,23 @@
 
 import { PlanCard } from "./PlanCard"
 import { AssistantContent } from "./AssistantContent"
-import type { AIPlan, ChatMessage } from "@/lib/api/ai"
+import type { AIPlan, ChatMessage, RecallStatus } from "@/lib/api/ai"
 
 export interface UIMessage extends ChatMessage {
   // plans is only present on assistant messages that triggered plan creation
   plans?: AIPlan[]
   // isStreaming indicates this message is still being written
   isStreaming?: boolean
+  recallStatus?: RecallStatus
+}
+
+const recallNotes: Record<RecallStatus, string> = {
+  used: "已向助手提供相关记忆。",
+  empty: "本次检索未找到可用的相关记忆。",
+  partial: "记忆检索不完整，请核对关键信息。",
+  unavailable: "暂时无法检索记忆，请稍后重试。",
+  timeout: "记忆检索超时，请稍后重试。",
+  disabled: "本轮未自动检索记忆。",
 }
 
 interface MessageListProps {
@@ -98,6 +108,12 @@ export function MessageList({ messages, onPlanConfirmed, onPlanCancelled, onSugg
                 {msg.isStreaming && (
                   <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-primary align-middle" />
                 )}
+              </p>
+            )}
+
+            {msg.role === "assistant" && !msg.isStreaming && msg.recallStatus && (
+              <p role="status" className="mt-2 border-t border-border/60 pt-2 text-xs text-muted-foreground">
+                {recallNotes[msg.recallStatus]}
               </p>
             )}
 

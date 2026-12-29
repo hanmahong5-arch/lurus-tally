@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -269,5 +270,54 @@ func TestCustomerQuoteUsesOnlyCurrentTurn(t *testing.T) {
 		if tc.kind == "summary" && (!strings.HasPrefix(w[0].content, "【整理摘要】") || strings.Contains(w[0].content, "返现")) {
 			t.Error("unverified quote retained")
 		}
+	}
+}
+
+func TestCustomerFactChecksPlainWriteReceipt(t *testing.T) {
+	const receipt = `{"id":"a1","event":"ADD","created_at":"2026-01-01T00:00:00Z"}`
+	for _, tc := range []struct {
+		name      string
+		code      int
+		body      string
+		confirmed bool
+	}{
+		{"saved", 201, receipt, true},
+		{"accepted", 202, receipt, false},
+		{"no receipt", 201, "{}", false},
+		{"duplicate id", 201, strings.Replace(receipt, `"a1"`, `"a1","id":"a2"`, 1), false},
+		{"invalid event", 201, strings.Replace(receipt, "ADD", "DELETE", 1), false},
+		{"trailing data", 201, receipt + "{}", false},
+		{"unknown outcome", 504, "private", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				if r.Method != "POST" || r.URL.Path != "/api/v1/memories" {
+					t.Error("unexpected request")
+				}
+				w.WriteHeader(tc.code)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			client, err := memorusclient.New(memorusclient.Config{BaseURL: srv.URL + "/api/v1", APIKey: "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			o, _ := factOrchestrator(t, []CustomerRef{{ID: zhangID, Name: "张三"}}, client)
+			var handled bool
+			result := o.dispatch(context.Background(), uuid.New(), "", factCall(zhangPaysWeChat).ToolCalls[0], &handled)
+			var data map[string]any
+			if json.Unmarshal([]byte(result.Content), &data) != nil || !handled || attempts.Load() != 1 || strings.Contains(result.Content, "private") {
+				t.Fatalf("unexpected tool result: %s", result.Content)
+			}
+			if tc.confirmed {
+				if data["saved"] != true {
+					t.Fatal(result.Content)
+				}
+			} else if data["saved"] != nil || data["outcome"] != "unconfirmed" {
+				t.Fatal(result.Content)
+			}
+		})
 	}
 }

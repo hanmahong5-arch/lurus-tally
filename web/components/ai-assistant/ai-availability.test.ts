@@ -15,6 +15,15 @@ describe("probeAIAvailability", () => {
     stubFetch(200, { items: [], count: 0 })
     expect(await probeAIAvailability()).toBe("available")
   })
+  it.each([[200, {}], [200, { items: null }], [202, { items: [] }]])(
+    "requires a complete plans response before restoring cached messages (%s)", async (status, body) => {
+      stubFetch(status, body)
+      expect(await probeAIAvailability()).toBe("unknown")
+      expect(fetch).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        cache: "no-store", redirect: "error",
+      }))
+    },
+  )
   it("403 ai_not_entitled -> not_entitled", async () => {
     stubFetch(403, { error: "ai_not_entitled" })
     expect(await probeAIAvailability()).toBe("not_entitled")
@@ -23,11 +32,14 @@ describe("probeAIAvailability", () => {
     stubFetch(503, { error: "ai_not_configured" })
     expect(await probeAIAvailability()).toBe("not_configured")
   })
+  it.each([401, 403])("blocks cached transcripts on HTTP %s", async (status) => {
+    stubFetch(status, { error: "unauthorized" })
+    expect(await probeAIAvailability()).toBe("denied")
+  })
   it("other failures stay unknown so the UI remains usable", async () => {
     stubFetch(500, { error: "internal" })
     expect(await probeAIAvailability()).toBe("unknown")
-    stubFetch(401, { error: "unauthorized" })
-    expect(await probeAIAvailability()).toBe("unknown")
+
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")))
     expect(await probeAIAvailability()).toBe("unknown")
   })

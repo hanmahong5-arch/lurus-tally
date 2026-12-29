@@ -8,6 +8,10 @@ vi.mock("@/lib/api/ai", async (importOriginal) => {
   const mod = await importOriginal<typeof import("@/lib/api/ai")>()
   return { ...mod, streamChat: (...args: unknown[]) => streamChat(...args) }
 })
+const session = vi.hoisted(() => ({
+  status: "authenticated", data: { user: { id: "owner1", tenantId: "shop1", role: "owner" } },
+}))
+vi.mock("next-auth/react", () => ({ useSession: () => session }))
 vi.mock("@/lib/telemetry", () => ({ trackEvent: vi.fn() }))
 
 type Callbacks = {

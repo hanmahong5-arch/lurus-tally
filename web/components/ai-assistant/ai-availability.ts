@@ -10,10 +10,14 @@ import { useCallback, useEffect, useState } from "react"
  *   - 403 { error: "ai_not_entitled" }   : the shop's plan does not include it
  *
  * Both show the same friendly empty state (with an upgrade entry for the
- * second), never an "错误" bubble. Any other outcome (network trouble, 5xx,
- * 401) is "unknown": the UI stays usable and a real send reports its own error.
+ * second). Other 401/403 responses hide the transcript. Network failures
+ * stay unknown and allow a fresh question without cached history.
  */
-export type AIAvailability = "unknown" | "available" | "not_configured" | "not_entitled"
+type Unavailable = "not_configured" | "not_entitled" | "denied"
+export type AIAvailability = "unknown" | "available" | Unavailable
+
+// Both chat surfaces may be mounted. A revoked grant applies to both.
+const unavailableEvent = "tally:ai-unavailable"
 
 export const AI_NOT_CONFIGURED_ERR = "ai_not_configured"
 export const AI_NOT_ENTITLED_ERR = "ai_not_entitled"
@@ -30,10 +34,14 @@ export function unavailableReason(code: string | undefined | null): "not_configu
 /** Calls the probe once and classifies the answer. Never throws. */
 export async function probeAIAvailability(signal?: AbortSignal): Promise<AIAvailability> {
   try {
-    const resp = await fetch(PROBE_URL, { method: "GET", signal })
-    if (resp.ok) return "available"
+    const resp = await fetch(PROBE_URL, { method: "GET", signal, cache: "no-store", redirect: "error" })
+    // An HTML sign-in page or an accepted request cannot authorize a cached transcript.
+    if (resp.ok) {
+      const data = await resp.json().catch(() => null)
+      return resp.status === 200 && !resp.redirected && Array.isArray(data?.items) ? "available" : "unknown"
+    }
     const body = (await resp.json().catch(() => ({}))) as { error?: string }
-    return unavailableReason(body.error) ?? "unknown"
+    return unavailableReason(body?.error) ?? ([401, 403].includes(resp.status) ? "denied" : "unknown")
   } catch {
     return "unknown"
   }
@@ -45,21 +53,32 @@ export async function probeAIAvailability(signal?: AbortSignal): Promise<AIAvail
  */
 export function useAIAvailability(): {
   availability: AIAvailability
-  markUnavailable: (reason: "not_configured" | "not_entitled") => void
+  markUnavailable: (reason: Unavailable) => void
 } {
   const [availability, setAvailability] = useState<AIAvailability>("unknown")
+  const markUnavailable = useCallback((reason: Unavailable) => {
+    window.dispatchEvent(new CustomEvent(unavailableEvent, { detail: reason }))
+  }, [])
 
   useEffect(() => {
     const ctrl = new AbortController()
+    function block(event: Event) {
+      const reason = (event as CustomEvent).detail
+      if (reason === "denied" || reason === "not_entitled" || reason === "not_configured") {
+        setAvailability(reason)
+      }
+    }
+    window.addEventListener(unavailableEvent, block)
     probeAIAvailability(ctrl.signal).then((a) => {
-      if (!ctrl.signal.aborted) setAvailability((prev) => (prev === "unknown" ? a : prev))
+      if (ctrl.signal.aborted) return
+      if (a === "unknown" || a === "available") setAvailability((prev) => prev === "unknown" ? a : prev)
+      else markUnavailable(a)
     })
-    return () => ctrl.abort()
-  }, [])
-
-  const markUnavailable = useCallback((reason: "not_configured" | "not_entitled") => {
-    setAvailability(reason)
-  }, [])
+    return () => {
+      ctrl.abort()
+      window.removeEventListener(unavailableEvent, block)
+    }
+  }, [markUnavailable])
 
   return { availability, markUnavailable }
 }

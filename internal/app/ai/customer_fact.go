@@ -179,20 +179,28 @@ func (o *Orchestrator) rememberCustomerFact(ctx context.Context, tenantID uuid.U
 	wctx, cancel := context.WithTimeout(ctx, asyncMemoryWriteTimeout)
 	defer cancel()
 	var unmatched bool
-	if fw, ok := o.memory.(FactWriter); ok && (opts.ValidFrom != nil || opts.ReplacesValue != "") {
+	if fw, ok := o.memory.(FactWriter); ok {
 		var r *memorusclient.AddResult
 		r, err = fw.AddWithOptions(wctx, tenantID.String(), text, meta, opts)
-		if err == nil && r != nil {
-			unmatched = r.UnmatchedReplacesValue
+		if err == nil {
+			if r == nil || strings.TrimSpace(r.ID) == "" {
+				err = memorusclient.ErrWriteUnknown
+			} else {
+				unmatched = r.UnmatchedReplacesValue
+			}
 		}
 	} else {
-		_, err = o.memory.Add(wctx, tenantID.String(), text, meta)
+		var ack *memorusclient.Memory
+		ack, err = o.memory.Add(wctx, tenantID.String(), text, meta)
+		if err == nil && ack == nil {
+			err = memorusclient.ErrWriteUnknown
+		}
 	}
 	countMemoryOp(memOpFactWrite, err)
 	if err != nil {
 		return jsonMarshal(map[string]interface{}{
-			"saved": false, "customer": c.Name,
-			"note": "memory is unavailable; nothing was saved — tell the user",
+			"outcome": "unconfirmed", "customer": c.Name,
+			"note": "The save could not be verified. Tell the user to check the current record before retrying. Do not repeat this write.",
 		})
 	}
 	out := map[string]interface{}{

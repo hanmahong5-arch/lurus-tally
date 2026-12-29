@@ -264,8 +264,7 @@ func TestParseSince_StartOfThePeriodNeverInTheFuture(t *testing.T) {
 	}
 }
 
-// A fact with `since` / `replaces` goes through AddWithOptions; a plain one
-// keeps going through Add.
+// All facts use receipts when the client supports them.
 type optionsMemory struct {
 	recordingMemory
 	opts     []memorusclient.AddOptions
@@ -315,15 +314,15 @@ func TestRememberCustomerFact_SinceAndReplacesGoThroughAddWithOptions(t *testing
 		t.Errorf("tool result: %s", res)
 	}
 
-	// A single-valued slot ignores `replaces` and a plain fact still uses Add.
+	// A single-valued slot ignores `replaces` and still requires a receipt.
 	mc = &optionsMemory{}
 	o, reqs = factOrchestrator(t, []CustomerRef{{ID: zhangID, Name: "张三"}}, mc,
 		factCall(zhangPaysWeChat), llmclient.Message{Role: "assistant", Content: "记住了"})
 	if _, err := o.Chat(context.Background(), ChatInput{TenantID: uuid.New(), UserMessage: "张三以后改用微信付款"}); err != nil {
 		t.Fatal(err)
 	}
-	if mc.optsUsed != 0 || len(mc.settled()) != 1 {
-		t.Errorf("a plain fact must go through Add: optsUsed=%d writes=%d", mc.optsUsed, len(mc.settled()))
+	if mc.optsUsed != 1 || mc.opts[0] != (memorusclient.AddOptions{}) || len(mc.settled()) != 1 {
+		t.Errorf("a plain fact must request a receipt with empty options: optsUsed=%d writes=%d", mc.optsUsed, len(mc.settled()))
 	}
 	_ = reqs
 }

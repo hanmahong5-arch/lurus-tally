@@ -34,23 +34,26 @@ func (c *Client) GetScopedObject(ctx context.Context, userID, subjectID string, 
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, ErrUnavailable
+		return nil, recallFailure(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, ErrUnsupported
 	}
-	if err := classifyStatus(resp.StatusCode); err != nil {
+	if err := recallStatus(resp); err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, ErrUnavailable
-	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxScopedObjectBytes+1))
-	if err != nil || len(raw) > maxScopedObjectBytes || !utf8.Valid(raw) {
+	if err != nil {
+		return nil, recallFailure(err)
+	}
+	if len(raw) > maxScopedObjectBytes || !utf8.Valid(raw) {
 		return nil, ErrUnavailable
 	}
 	fields, err := objectFields(raw, 16)
+	if err == nil && string(fields["truncated"]) == "true" {
+		return nil, ErrPartialRecall
+	}
 	if err != nil || string(fields["truncated"]) != "false" {
 		return nil, ErrUnavailable
 	}

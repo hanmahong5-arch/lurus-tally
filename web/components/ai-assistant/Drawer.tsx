@@ -3,41 +3,15 @@
 import { useState, useRef, useEffect, useCallback } from "react"
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion"
 import { SparklesIcon } from "lucide-react"
-import { MessageList, type UIMessage } from "./MessageList"
+import { MessageList } from "./MessageList"
 import { streamChat, type AIPlan } from "@/lib/api/ai"
 import { AINotConfigured } from "@/components/ai-assistant/AINotConfigured"
 import { AI_NOT_ENTITLED_ERR, useAIAvailability } from "@/components/ai-assistant/ai-availability"
 import { useGlobalShortcut } from "@/hooks/useGlobalShortcut"
 import { useFocusTrap } from "@/hooks/useFocusTrap"
-import { AI_HISTORY_KEY } from "@/lib/device-keys"
+import { clearHistoryStorage, promptHistory, useChatHistory, useChatScope } from "@/components/ai-assistant/chat-history"
 import { trackEvent } from "@/lib/telemetry"
 import { Button } from "@/components/ui/button"
-
-// Persisted conversation history key. Each tenant sees their own history because
-// the key is stored per-browser tab; for a full multi-session experience a
-// server-side store would be needed.
-const STORAGE_KEY = AI_HISTORY_KEY
-const MAX_STORED_MESSAGES = 50
-
-function loadHistory(): UIMessage[] {
-  if (typeof window === "undefined") return []
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
-    if (!raw) return []
-    return JSON.parse(raw) as UIMessage[]
-  } catch {
-    return []
-  }
-}
-
-function saveHistory(msgs: UIMessage[]) {
-  try {
-    const trimmed = msgs.slice(-MAX_STORED_MESSAGES)
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed))
-  } catch {
-    // ignore storage quota errors
-  }
-}
 
 /**
  * AIDrawer is the right-side drawer for the AI inventory assistant.
@@ -51,14 +25,18 @@ function saveHistory(msgs: UIMessage[]) {
  * current assistant message's content so the user sees a typewriter effect.
  */
 export function AIDrawer() {
+  const scope = useChatScope()
+  return scope ? <ScopedAIDrawer key={scope} scope={scope} /> : null
+}
+
+function ScopedAIDrawer({ scope }: { scope: string }) {
   const [open, setOpen] = useState(false)
-  const [messages, setMessages] = useState<UIMessage[]>(loadHistory)
   const [input, setInput] = useState("")
   const [isLoading, setIsLoading] = useState(false)
   // Probed once on mount, and flipped by a send that learns the assistant is
   // not enabled; "未开通" shows the empty state and stops all sends.
   const { availability, markUnavailable } = useAIAvailability()
-  const notConfigured = availability === "not_configured" || availability === "not_entitled"
+  const notConfigured = availability !== "available" && availability !== "unknown"
   // ⌘K hands the drawer a query. The query lives in a ref and is cleared only
   // when the send timer fires: clearing it earlier (or in state read by the
   // effect) made the effect cleanup cancel its own timer, so nothing was sent.
@@ -68,7 +46,7 @@ export function AIDrawer() {
   const sendRef = useRef<(text: string) => void>(() => {})
   const inputRef = useRef<HTMLInputElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
-  const cancelRef = useRef<(() => void) | null>(null)
+  const { messages, setMessages, cancelRef } = useChatHistory(scope, availability)
   const panelRef = useRef<HTMLDivElement>(null)
   // Records how the drawer was last opened so the ai_drawer_open telemetry can
   // attribute the trigger. Set by each opener before flipping `open` to true.
@@ -144,7 +122,10 @@ export function AIDrawer() {
   const handleClose = useCallback(() => {
     setOpen(false)
     cancelRef.current?.()
-  }, [])
+    cancelRef.current = null
+    setIsLoading(false)
+    setMessages((prev) => prev.filter((m) => !m.isStreaming))
+  }, [cancelRef, setMessages])
 
   const sendMessage = useCallback((override?: string) => {
     // override lets a suggestion chip (or any programmatic trigger) send text
@@ -154,14 +135,11 @@ export function AIDrawer() {
 
     setInput("")
 
-    const history = messages
-      .filter((m) => !m.isStreaming)
-      .map((m) => ({ role: m.role, content: m.content }))
+    const history = promptHistory(messages)
 
     // Append user message.
     setMessages((prev) => {
       const updated = [...prev, { role: "user" as const, content: text }]
-      saveHistory(updated)
       return updated
     })
 
@@ -200,16 +178,15 @@ export function AIDrawer() {
           return updated
         })
       },
-      onDone: () => {
+      onDone: (recallStatus) => {
         setIsLoading(false)
         cancelRef.current = null
         setMessages((prev) => {
           const updated = [...prev]
           const last = updated[updated.length - 1]
           if (last?.role === "assistant" && last.isStreaming) {
-            updated[updated.length - 1] = { ...last, isStreaming: false }
+            updated[updated.length - 1] = { ...last, isStreaming: false, recallStatus }
           }
-          saveHistory(updated)
           return updated
         })
       },
@@ -220,19 +197,17 @@ export function AIDrawer() {
         // Drop the unanswered turn (user message + empty assistant placeholder).
         setMessages((prev) => {
           const updated = prev.slice(0, -2)
-          saveHistory(updated)
           return updated
         })
       },
       onError: (err) => {
         setIsLoading(false)
         cancelRef.current = null
-        if (err === AI_NOT_ENTITLED_ERR) {
+        if (err === AI_NOT_ENTITLED_ERR || err === "ai_access_denied") {
           // 403 from the plan gate: same empty state, not an error bubble.
-          markUnavailable("not_entitled")
+          markUnavailable(err === AI_NOT_ENTITLED_ERR ? "not_entitled" : "denied")
           setMessages((prev) => {
             const updated = prev.slice(0, -2)
-            saveHistory(updated)
             return updated
           })
           return
@@ -247,7 +222,6 @@ export function AIDrawer() {
               isStreaming: false,
             }
           }
-          saveHistory(updated)
           return updated
         })
       },
@@ -256,7 +230,7 @@ export function AIDrawer() {
     cancelRef.current = cancel
     // assistantIdx used for reference only; streaming updates use prev tail.
     void assistantIdx
-  }, [input, isLoading, notConfigured, messages, markUnavailable])
+  }, [input, isLoading, notConfigured, messages, markUnavailable, cancelRef, setMessages])
 
   // The auto-send timer always calls the latest sendMessage.
   useEffect(() => {
@@ -274,8 +248,10 @@ export function AIDrawer() {
   }
 
   const clearHistory = () => {
+    cancelRef.current?.()
+    setIsLoading(false)
     setMessages([])
-    window.localStorage.removeItem(STORAGE_KEY)
+    clearHistoryStorage()
   }
 
   return (
@@ -357,7 +333,7 @@ export function AIDrawer() {
         {/* Message list */}
         <div className="flex-1 overflow-y-auto">
           {notConfigured ? (
-            <AINotConfigured reason={availability === "not_entitled" ? "not_entitled" : "not_configured"} />
+            <AINotConfigured reason={availability} />
           ) : (
             <MessageList messages={messages} onSuggestion={(q) => sendMessage(q)} />
           )}

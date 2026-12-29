@@ -1,7 +1,6 @@
 package memorusclient
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ErrUnsupported is returned by GetObject when the server has no object view
@@ -262,24 +263,23 @@ func (c *Client) AddWithOptions(ctx context.Context, userID, content string, met
 	if opts.ValidFrom != nil {
 		body["valid_from"] = opts.ValidFrom.UTC().Format(time.RFC3339Nano)
 	}
-	data, err := json.Marshal(body)
-	if err != nil {
-		return nil, fmt.Errorf("memorusclient: marshal add request: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/memories", bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("%w: create request: %s", ErrUnavailable, err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-API-Key", c.apiKey)
+	return postMemory(c, ctx, body, "", readFactAck)
+}
 
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrUnavailable, err)
+func readFactAck(resp *http.Response) (*AddResult, error) {
+	const maxReceipt = 2 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReceipt+1))
+	if resp.StatusCode != http.StatusCreated || err != nil || len(data) > maxReceipt || !utf8.Valid(data) {
+		return nil, ErrWriteUnknown
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if err := classifyStatus(resp.StatusCode); err != nil {
-		return nil, err
+	fields, err := objectFields(data, 16)
+	if err != nil {
+		return nil, ErrWriteUnknown
+	}
+	for name := range fields {
+		if strings.ToLower(name) != name {
+			return nil, ErrWriteUnknown
+		}
 	}
 	var raw struct {
 		ID                     string   `json:"id"`
@@ -288,8 +288,9 @@ func (c *Client) AddWithOptions(ctx context.Context, userID, content string, met
 		Superseded             []string `json:"superseded"`
 		UnmatchedReplacesValue bool     `json:"unmatched_replaces_value"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		return nil, fmt.Errorf("%w: decode add response: %s", ErrUnavailable, err)
+	if json.Unmarshal(data, &raw) != nil || strings.TrimSpace(raw.ID) == "" || parseTime(raw.CreatedAt).IsZero() ||
+		(raw.Event != "ADD" && raw.Event != "UPDATE" && raw.Event != "NOOP") {
+		return nil, ErrWriteUnknown
 	}
 	return &AddResult{
 		ID:                     raw.ID,

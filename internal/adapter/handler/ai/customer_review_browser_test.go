@@ -22,10 +22,25 @@ import (
 	handlerai "github.com/hanmahong5-arch/lurus-tally/internal/adapter/handler/ai"
 	"github.com/hanmahong5-arch/lurus-tally/internal/adapter/middleware"
 	appai "github.com/hanmahong5-arch/lurus-tally/internal/app/ai"
+	domainai "github.com/hanmahong5-arch/lurus-tally/internal/domain/ai"
 	"github.com/hanmahong5-arch/lurus-tally/internal/domain/team"
 	"github.com/hanmahong5-arch/lurus-tally/internal/pkg/memorusclient"
 	"github.com/hanmahong5-arch/lurus-tally/internal/pkg/memorusclient/memorustest"
 )
+
+// Exercise the real SSE handler and proxy without calling an external model.
+// Only chat generation and the plan list are stubbed on this orchestrator.
+type browserReview struct{ *appai.Orchestrator }
+
+func (browserReview) ListPlans(context.Context, uuid.UUID, string) ([]*domainai.Plan, error) {
+	return nil, nil
+}
+
+func (browserReview) StreamChat(_ context.Context, _ appai.ChatInput, emit func(string)) (*appai.ChatOutput, error) {
+	const answer = "请核对客户档案。"
+	emit(answer)
+	return &appai.ChatOutput{AssistantText: answer, RecallStatus: appai.RecallPartial}, nil
+}
 
 // Real browser, Next sign-in and proxy, Gin handler and SQLite Memorus.
 // Shop membership, customer directory and unrelated dashboard APIs are fixtures.
@@ -141,7 +156,7 @@ bind_source_to_key=true
 		}
 		c.JSON(200, gin.H{"items": []gin.H{{"id": b.customer, "tenant_id": b.shop, "name": "青松商行"}, {"id": uuid.New(), "tenant_id": b.shop, "name": "云帆商行"}}, "total": 2})
 	})
-	handlerai.New(o).RegisterRoutes(api)
+	handlerai.New(browserReview{o}).RegisterRoutes(api)
 	router.NoRoute(func(c *gin.Context) { c.JSON(200, gin.H{"items": []string{}, "total": 0}) })
 	server := httptest.NewServer(router)
 	defer server.Close()

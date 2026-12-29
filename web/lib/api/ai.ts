@@ -21,6 +21,14 @@ export interface ChatMessage {
   content: string
 }
 
+const recallStatuses = ["used", "empty", "partial", "unavailable", "timeout", "disabled"] as const
+export type RecallStatus = typeof recallStatuses[number]
+
+function parseRecallStatus(data: unknown): RecallStatus | undefined {
+  if (!data || typeof data !== "object" || !("recall_status" in data)) return
+  return recallStatuses.find((status) => status === data.recall_status)
+}
+
 // PlanSampleRow is one row in a plan preview.
 export interface PlanSampleRow {
   name: string
@@ -92,7 +100,7 @@ export function streamChat(
   callbacks: {
     onChunk: (content: string) => void
     onPlan: (plan: AIPlan) => void
-    onDone: () => void
+    onDone: (recallStatus?: RecallStatus) => void
     onError: (err: string) => void
     // Called instead of onError when the backend has no LLM configured, so the
     // UI can show a friendly empty state rather than an error. Falls back to
@@ -112,14 +120,20 @@ export function streamChat(
         signal: controller.signal,
       })
     } catch (err: unknown) {
-      if ((err as Error)?.name !== "AbortError") {
+      if (!controller.signal.aborted && (err as Error)?.name !== "AbortError") {
         callbacks.onError(String(err))
       }
       return
     }
 
+    if (controller.signal.aborted) return
     if (!resp.ok) {
       const body = await resp.json().catch(() => ({})) as { error?: string; detail?: string; message?: string }
+      if (controller.signal.aborted) return
+      if (resp.status === 401 || resp.status === 403) {
+        callbacks.onError(body?.error === "ai_not_entitled" ? "ai_not_entitled" : "ai_access_denied")
+        return
+      }
       if (isAINotConfigured(body) && callbacks.onNotConfigured) {
         callbacks.onNotConfigured()
         return
@@ -149,7 +163,7 @@ export function streamChat(
     let currentData = ""
 
     const dispatchEvent = () => {
-      if (!currentData && !currentEvent) return
+      if (controller.signal.aborted || (!currentData && !currentEvent)) return
       const type = (currentEvent || "message") as SSEEventType
       try {
         const parsed: unknown = JSON.parse(currentData)
@@ -163,7 +177,7 @@ export function streamChat(
             callbacks.onPlan(parsed as AIPlan)
             break
           case "done":
-            callbacks.onDone()
+            callbacks.onDone(parseRecallStatus(parsed))
             break
           case "error": {
             const e = parsed as { error?: string }
@@ -208,7 +222,7 @@ export function streamChat(
         dispatchEvent()
       }
     } catch (err: unknown) {
-      if ((err as Error)?.name !== "AbortError") {
+      if (!controller.signal.aborted && (err as Error)?.name !== "AbortError") {
         callbacks.onError(String(err))
       }
     }

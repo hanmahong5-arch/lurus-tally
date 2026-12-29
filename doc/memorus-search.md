@@ -413,3 +413,39 @@ row probe sets the overflow flag. The common completed count combines stored
 and cancelled. Use the separate Go fields for reconciliation. These counts
 track retained records, not physical bytes, completed writes per second or
 delivery success. Never infer free disk space from queue capacity.
+
+## R222 聊天召回与操作超时 / Chat recall and deadlines
+
+先升级 Tally 服务端，再升级 Web。Memorus 需支持返回带 id、created_at、event 的 201 事实回执。
+旧聊天客户端可忽略新增字段，旧服务未提供状态时新版页面不推测结果。现有店主功能开关保持不变。
+回滚前端前先清理试点设备的聊天缓存，旧版无法读取新范围格式。
+
+`POST /api/v1/ai/chat` 的 SSE `done` 可以带 `recall_status`。状态只描述本轮生成回答前的检索。
+
+| 值 | 解读 | UI guidance |
+|---|---|---|
+| used | 已向模型提供相关记忆，无法证明它采纳了内容 | Notes supplied to the model |
+| empty | 未找到可用匹配，不能断言从未记录 | No usable match for this query |
+| partial | 索引、客户对象或补充检索不完整，需另行核实 | Verify important details independently |
+| timeout | 初次检索超时 | Retry the read later |
+| unavailable | 暂时无法检索 | Service or response unavailable |
+| disabled | 本轮未自动检索，不披露原因 | Automatic recall skipped |
+
+聊天页和抽屉按账号、门店、角色隔离。只在权限检查成功后恢复同范围的最近 50 条本地消息。
+没有归属的旧缓存不再加载。切换身份后中断旧流，收到拒绝时两个入口同时隐藏正文并清理缓存。
+状态提示不会保存或加入下一轮提示。未通知客户端的远程撤权、已有历史回答中的旧事实和设备上的其他副本仍需单独处理。
+
+店主查询、查看来源、更正、删除、核验和领取交接均采用 10 秒客户端等待上限。
+原有一分钟展示期限独立生效。超时或收到不明确回执后，应重新查询当前记录，核对审计记录或联系发送方。
+客户端取消等待不能撤销已经执行的写入。禁止据此推断删除失败并自动重发。
+
+Deploy the API before the web bundle. Old SSE clients may ignore the new field. A missing field has no inferred status.
+The local transcript uses a single slot scoped to account, shop and role. Clear it before rolling back to an older UI.
+A successful entitlement probe is required for restore. This display guard cannot enforce remote erasure or replace server authorization.
+The customer fact tool now requests a receipt even for facts without dates. An invalid or missing receipt leaves the outcome
+unconfirmed. Check the current record before another write. A valid receipt confirms acknowledgement only.
+The 10-second UI timer is a client deadline. Successful read latency and the one-minute display expiry are measured separately.
+
+Browser replay with TALLY_TEST_REVIEW_TIMEOUT=1 holds one refresh until the [timeout notice](memory-timeout-222.png),
+checks manual retry and verifies a [partial recall notice](memory-chat-222.png) through the SSE handler and proxy.
+The test injects a fixed model reply and recall status. Reload restores the authorized conversation without a live indicator.

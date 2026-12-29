@@ -31,6 +31,7 @@ describe("CustomerMemoryPanel", () => {
     state.status = "authenticated"
   })
   afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
   })
@@ -94,6 +95,18 @@ describe("CustomerMemoryPanel", () => {
       }
       expect(screen.queryByText("确认删除全部版本")).toBeNull()
       expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("treats a timed out preview submission as unconfirmed without retry", async () => {
+      await preview()
+      vi.useFakeTimers()
+      fetchMock.mockReturnValueOnce(new Promise(() => {}))
+      fireEvent.click(screen.getByText("确认删除全部版本"))
+      act(() => vi.advanceTimersByTime(10_000))
+      expect(screen.getByText(/删除结果未核实/)).toBeVisible()
+      expect(screen.getByText("重新查询")).toBeEnabled()
+      expect(fetchMock.mock.calls.at(-1)![1].signal.aborted).toBe(true)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
     it("shows verified erasure even if the final audit write failed", async () => {
@@ -160,6 +173,27 @@ describe("CustomerMemoryPanel", () => {
     fireEvent.click(screen.getByText("重新查询"))
     expect(screen.queryByText(supported.value)).toBeNull()
     expect(await screen.findByText(/记录相互冲突/)).toBeInTheDocument()
+  })
+
+  it("allows a new read after timeout and rejects a late proof even if fetch ignores abort", async () => {
+    vi.useFakeTimers()
+    let late!: (response: Response) => void
+    fetchMock.mockReturnValueOnce(new Promise<Response>(resolve => { late = resolve }))
+      .mockResolvedValueOnce(Response.json({ status: "incomplete" }))
+    render(panel)
+    select()
+    query()
+    act(() => vi.advanceTimersByTime(9_999))
+    expect(screen.getByText("查询中…")).toBeDisabled()
+    act(() => vi.advanceTimersByTime(1))
+    expect(screen.getByText(/查询超时/)).toBeVisible()
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
+    await act(async () => fireEvent.click(screen.getByText("重新查询")))
+    await act(async () => late(Response.json(supported)))
+    expect(screen.getByText(/记录不完整/)).toBeVisible()
+    expect(screen.queryByText(supported.value)).toBeNull()
+    expect(screen.queryByText(/暂无相关记录/)).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it("expires a visible snapshot without another request", async () => {
@@ -382,6 +416,18 @@ describe("CustomerMemoryPanel", () => {
       click("更正记忆")
       expect(screen.getByRole("textbox")).toHaveValue("")
       expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it("treats a timed out prepare submission as unconfirmed without retry", async () => {
+      await prepare()
+      vi.useFakeTimers()
+      fetchMock.mockReturnValueOnce(new Promise(() => {}))
+      click("确认更正")
+      act(() => vi.advanceTimersByTime(10_000))
+      expect(screen.getByText(/更正结果未核实/)).toBeVisible()
+      expect(screen.getByText("重新查询")).toBeEnabled()
+      expect(fetchMock.mock.calls.at(-1)![1].signal.aborted).toBe(true)
+      expect(fetchMock).toHaveBeenCalledTimes(3)
     })
 
     it("sends one conditional write only after confirmation then verifies the new proof", async () => {

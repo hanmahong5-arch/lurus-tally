@@ -213,6 +213,36 @@ try {
     timings.shiftPx = await page.evaluate(() => window.queryShift)
     expect(timings.shiftPx).toBeGreaterThanOrEqual(0)
   }
+  if (process.env.TALLY_TEST_REVIEW_TIMEOUT === "1") {
+    stage("evidence-timeout")
+    const route = "**/api/proxy/ai/customer-memory/evidence"
+    let attempts = 0
+    let release
+    const held = new Promise(resolve => { release = resolve })
+    await page.route(route, async request => {
+      attempts++
+      await held
+      await request.abort().catch(() => {})
+    })
+    started = performance.now()
+    try {
+      await panel.getByRole("button", { name: "重新查询" }).tap()
+      await expect(panel).not.toContainText(evidence)
+      await expect(panel).toContainText("查询超时", { timeout: 15000 })
+      timings.timeoutMs = elapsed()
+      expect(attempts).toBe(1)
+      await expect(panel).not.toContainText("暂无相关记录")
+      await expect(panel).not.toContainText("月结30天")
+      if (process.env.TALLY_TEST_SCREENSHOT) await panel.screenshot({ path: process.env.TALLY_TEST_SCREENSHOT + ".timeout.png" })
+    } finally {
+      release()
+      await page.unroute(route)
+    }
+    started = performance.now()
+    await panel.getByRole("button", { name: "重新查询" }).tap()
+    await expect(panel).toContainText(evidence)
+    timings.retryMs = elapsed()
+  }
   stage("source")
   const sourceButton = panel.getByRole("button", { name: "查看来源" })
   const read = page.waitForResponse(r => r.url().endsWith("/customer-memory/source"))
@@ -378,6 +408,20 @@ try {
     timings.lostForgetResponse = forgetMode === "lost"
   }
   await verifyHandoff("staleAfterEraseMs")
+  if (process.env.TALLY_TEST_REVIEW_TIMEOUT === "1") {
+    stage("chat-recall")
+    await page.goto("/ai")
+    const input = page.getByPlaceholder("问我关于库存、销售、客户的问题...")
+    await input.fill("客户的偏好是什么？")
+    await input.press("Enter")
+    await expect(page.getByText("请核对客户档案。").first()).toBeVisible()
+    await expect(page.getByText("记忆检索不完整，请核对关键信息。").first()).toBeVisible()
+    if (process.env.TALLY_TEST_SCREENSHOT) await page.screenshot({ path: process.env.TALLY_TEST_SCREENSHOT + ".chat.png" })
+    await page.reload()
+    await expect(page.getByText("请核对客户档案。").first()).toBeVisible()
+    await expect(page.getByText("记忆检索不完整，请核对关键信息。")).toHaveCount(0)
+    timings.chatStatusChecked = true
+  }
   console.log("REVIEW_RESULT", JSON.stringify(timings))
 } catch (error) {
   const networkCode = String(error.message).match(/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ERR_UNSAFE_PORT|ERR_CONNECTION_REFUSED)\b/)?.[0]
