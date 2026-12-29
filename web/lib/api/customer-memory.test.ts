@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { forgetCustomerEvidence } from "./customer-memory"
 
 const tenant = "52e16c98-6866-4045-b766-059afe39d333"
+const scope = JSON.stringify(["owner", tenant, "owner"])
 const customer = "ba0f629d-d43f-44dd-90b3-0e7e99113e9b"
 const receipt = {
   status: "online_checked", erased: 2, receipt_sha256: "a1".repeat(32), audit_recorded: true,
 }
 const send = vi.fn()
 const forget = (signal = new AbortController().signal) =>
-  forgetCustomerEvidence(tenant, customer, "payment_method", signal)
+  forgetCustomerEvidence(scope, tenant, customer, "payment_method", signal)
 
 describe("forgetCustomerEvidence", () => {
   beforeEach(() => {
@@ -29,7 +30,7 @@ describe("forgetCustomerEvidence", () => {
     expect(url).toBe("/api/proxy/ai/customer-memory/forget")
     expect(init).toMatchObject({ method: "POST", cache: "no-store", redirect: "error" })
     expect(init.signal).toBe(signal)
-    expect(init.headers).toEqual({ "Content-Type": "application/json", "X-Tenant-ID": tenant })
+    expect(init.headers).toEqual({ "Content-Type": "application/json", "X-Tenant-ID": tenant, "X-Tally-Expected-Scope": encodeURIComponent(scope) })
     expect(JSON.parse(init.body)).toEqual({
       expected_shop_id: tenant, customer_id: customer, attribute: "payment_method", confirm: "all_versions",
     })
@@ -48,9 +49,9 @@ describe("forgetCustomerEvidence", () => {
     vi.stubEnv("NEXT_PUBLIC_MEMORUS_FORGET", "false")
     await expect(forget()).rejects.toThrow()
     vi.stubEnv("NEXT_PUBLIC_MEMORUS_FORGET", "true")
-    await expect(forgetCustomerEvidence(" ", customer, "payment_method", signal)).rejects.toThrow()
-    await expect(forgetCustomerEvidence(tenant, "", "payment_method", signal)).rejects.toThrow()
-    await expect(forgetCustomerEvidence(tenant, customer, "constructor" as never, signal)).rejects.toThrow()
+    await expect(forgetCustomerEvidence(scope, " ", customer, "payment_method", signal)).rejects.toThrow()
+    await expect(forgetCustomerEvidence(scope, tenant, "", "payment_method", signal)).rejects.toThrow()
+    await expect(forgetCustomerEvidence(scope, tenant, customer, "constructor" as never, signal)).rejects.toThrow()
     controller.abort()
     await expect(forget(signal)).rejects.toThrow()
     expect(send).not.toHaveBeenCalled()

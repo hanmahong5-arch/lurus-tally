@@ -68,6 +68,7 @@ describe("CustomerMemoryPanel", () => {
       expect(screen.getByText("张三 · 送货地址")).toBeVisible()
       expect(screen.getByText("门店编号 shop1")).toBeVisible()
       expect(screen.getByText("客户编号 c1")).toBeVisible()
+      expect(screen.getByText(/AI 对话会清空/)).toBeVisible()
       expect(screen.getByText("确认删除全部版本")).toBeDisabled()
       fireEvent.click(screen.getByRole("checkbox"))
       return view
@@ -422,6 +423,7 @@ describe("CustomerMemoryPanel", () => {
       await prepare()
       vi.useFakeTimers()
       fetchMock.mockReturnValueOnce(new Promise(() => {}))
+      expect(screen.getByText(/AI 对话会清空/)).toBeVisible()
       click("确认更正")
       act(() => vi.advanceTimersByTime(10_000))
       expect(screen.getByText(/更正结果未核实/)).toBeVisible()

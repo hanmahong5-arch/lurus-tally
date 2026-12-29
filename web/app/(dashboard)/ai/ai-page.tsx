@@ -6,7 +6,8 @@ import { MessageList } from "@/components/ai-assistant/MessageList"
 import { streamChat, type AIPlan } from "@/lib/api/ai"
 import { AINotConfigured } from "@/components/ai-assistant/AINotConfigured"
 import { AI_NOT_ENTITLED_ERR, useAIAvailability } from "@/components/ai-assistant/ai-availability"
-import { clearHistoryStorage, promptHistory, useChatHistory, useChatScope } from "@/components/ai-assistant/chat-history"
+import { memoryVersion } from "@/lib/memory-version"
+import { type ChatBinding, clearHistoryStorage, promptHistory, useChatHistory, useChatScope } from "@/components/ai-assistant/chat-history"
 import { Button } from "@/components/ui/button"
 
 const PROMPT_SUGGESTIONS = [
@@ -25,20 +26,21 @@ const PROMPT_SUGGESTIONS = [
  * Streaming uses streamChat() with onChunk / onPlan / onDone / onError.
  */
 export function AIPage() {
-  const scope = useChatScope()
-  return scope ? <ScopedAIPage key={scope} scope={scope} /> : null
+  const binding = useChatScope()
+  return binding ? <ScopedAIPage key={JSON.stringify(binding)} binding={binding} /> : null
 }
 
-function ScopedAIPage({ scope }: { scope: string }) {
+function ScopedAIPage({ binding }: { binding: ChatBinding }) {
+  const { scope, shop, version } = binding
   const [input, setInput] = useState("")
   const [isLoading, setIsLoading] = useState(false)
   // Probed once on mount (and flipped by a send that learns the assistant is
   // not enabled): "未开通" shows the empty state and stops all sends.
-  const { availability, markUnavailable } = useAIAvailability()
+  const { availability, markUnavailable } = useAIAvailability(scope)
   const notConfigured = availability !== "available" && availability !== "unknown"
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const { messages, setMessages, cancelRef } = useChatHistory(scope, availability)
+  const { messages, setMessages, cancelRef } = useChatHistory(binding, availability)
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })
@@ -51,7 +53,7 @@ function ScopedAIPage({ scope }: { scope: string }) {
   const send = useCallback(
     (text: string) => {
       const q = text.trim()
-      if (!q || isLoading || notConfigured) return
+      if (!q || isLoading || notConfigured || memoryVersion(shop) !== version) return
 
       setInput("")
       const history = promptHistory(messages)
@@ -134,10 +136,10 @@ function ScopedAIPage({ scope }: { scope: string }) {
             return updated
           })
         },
-      })
+      }, scope)
       cancelRef.current = cancel
     },
-    [isLoading, notConfigured, messages, markUnavailable, cancelRef, setMessages],
+    [isLoading, notConfigured, messages, markUnavailable, cancelRef, setMessages, scope, shop, version],
   )
 
   function handleKey(e: React.KeyboardEvent<HTMLTextAreaElement>) {

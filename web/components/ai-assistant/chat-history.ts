@@ -1,14 +1,19 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { useSession } from "next-auth/react"
 import { AI_HISTORY_KEY, SIGNOUT_SIGNAL_KEY } from "@/lib/device-keys"
-import { normalizeRole, roleCan } from "@/lib/roles"
+import { expectedScope } from "@/lib/expected-scope"
+import { memoryVersion, watchMemory } from "@/lib/memory-version"
 import type { AIAvailability } from "./ai-availability"
 import type { UIMessage } from "./MessageList"
 
 export function useChatScope() {
   const session = useSession()
   const user = session?.data?.user
-  const role = normalizeRole(user?.role, user?.isOwner === true)
+  const scope = expectedScope(user)
+  const shop = user?.tenantId ?? ""
+  const version = useSyncExternalStore(
+    notify => watchMemory(shop, notify), () => memoryVersion(shop), () => "",
+  )
   const [signedOut, setSignedOut] = useState(false)
   useEffect(() => {
     function signOut(event: StorageEvent) {
@@ -17,10 +22,11 @@ export function useChatScope() {
     window.addEventListener("storage", signOut)
     return () => window.removeEventListener("storage", signOut)
   }, [])
-  if (signedOut || session?.status !== "authenticated" || !user?.id?.trim() ||
-      !user.tenantId?.trim() || !roleCan(role, "ai.use")) return null
-  return JSON.stringify([user.id, user.tenantId, role])
+  if (signedOut || session?.status !== "authenticated" || !scope) return null
+  return { scope, shop, version }
 }
+
+export type ChatBinding = NonNullable<ReturnType<typeof useChatScope>>
 
 // Keep a single device slot so existing sign-out cleanup also removes scoped
 // history. Never adopt old unscoped data or restore live recall indicators.
@@ -28,11 +34,11 @@ function storedMessage({ role, content, plans }: UIMessage): UIMessage {
   return { role, content, plans }
 }
 
-function loadHistory(scope: string): UIMessage[] {
+function loadHistory(scope: string, version: string): UIMessage[] {
   try {
     const raw = window.localStorage.getItem(AI_HISTORY_KEY)
     const saved = raw && JSON.parse(raw)
-    return saved?.scope === scope ? saved.messages.map(storedMessage) : []
+    return saved?.scope === scope && (saved.version ?? "") === version ? saved.messages.map(storedMessage) : []
   } catch {
     return []
   }
@@ -46,7 +52,7 @@ export function clearHistoryStorage() {
   }
 }
 
-export function useChatHistory(scope: string, availability: AIAvailability) {
+export function useChatHistory({ scope, shop, version }: ChatBinding, availability: AIAvailability) {
   const [messages, setMessages] = useState<UIMessage[]>([])
   const cancelRef = useRef<(() => void) | null>(null)
   useLayoutEffect(() => () => { cancelRef.current?.() }, [])
@@ -55,24 +61,24 @@ export function useChatHistory(scope: string, availability: AIAvailability) {
   // is unresolved. A late probe must not overwrite a new live conversation.
   useEffect(() => {
     if (availability === "available") {
-      const saved = loadHistory(scope)
+      const saved = loadHistory(scope, version)
       if (saved.length) setMessages((prev) => prev.length ? prev : saved)
     } else if (availability !== "unknown") {
       cancelRef.current?.()
       setMessages([])
       clearHistoryStorage()
     }
-  }, [scope, availability])
+  }, [scope, version, availability])
 
   useEffect(() => {
-    if (availability !== "available" || !messages.length || messages.some((m) => m.isStreaming)) return
+    if (memoryVersion(shop) !== version || availability !== "available" || !messages.length || messages.some((m) => m.isStreaming)) return
     try {
       const recent = messages.slice(-50).map(storedMessage)
-      window.localStorage.setItem(AI_HISTORY_KEY, JSON.stringify({ scope, messages: recent }))
+      window.localStorage.setItem(AI_HISTORY_KEY, JSON.stringify({ scope, version, messages: recent }))
     } catch {
       // Chat remains available if browser storage is disabled or full.
     }
-  }, [scope, messages, availability])
+  }, [scope, shop, version, messages, availability])
   return { messages, setMessages, cancelRef }
 }
 

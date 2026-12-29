@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { withMemoryChange } from "@/lib/memory-version"
 import { AIPage } from "@/app/(dashboard)/ai/ai-page"
 import { AI_HISTORY_KEY, SIGNOUT_SIGNAL_KEY } from "@/lib/device-keys"
 import { AIDrawer } from "./Drawer"
@@ -139,6 +140,59 @@ describe("live memory recall notes", () => {
     await act(async () => resolve(new Response(
       'event: chunk\ndata: {"content":"已过期"}\n\nevent: done\ndata: {"recall_status":"used"}\n\n',
     )))
+    expect(screen.queryByText("已过期")).toBeNull()
+    expect(window.localStorage.getItem(AI_HISTORY_KEY)).toBeNull()
+  })
+
+  it("does not reuse a pre-change answer even when an older tab restores its raw cache", async () => {
+    const requests = mockChat("used")
+    const first = render(<AIPage />)
+    fireEvent.click(screen.getByText("哪些商品库存不足？"))
+    await screen.findByText("库存正常")
+    const stale = window.localStorage.getItem(AI_HISTORY_KEY)!
+    expect(stale).toContain("库存正常")
+    await act(async () => { await withMemoryChange("other-shop", async () => {}) })
+    expect(screen.getByText("库存正常")).toBeVisible()
+    expect(window.localStorage.getItem(AI_HISTORY_KEY)).toBe(stale)
+    await act(async () => {
+      await expect(withMemoryChange("shop1", async () => { throw Error("reply lost") })).rejects.toThrow()
+    })
+    expect(window.localStorage.getItem(AI_HISTORY_KEY)).toBeNull()
+    expect(screen.queryByText("库存正常")).toBeNull()
+    first.unmount()
+    window.localStorage.setItem(AI_HISTORY_KEY, stale)
+    render(<AIPage />)
+    await act(async () => {})
+    expect(screen.queryByText("库存正常")).toBeNull()
+    fireEvent.click(screen.getByText("哪些商品库存不足？"))
+    await screen.findByText("库存正常")
+    expect(requests[1].history).toEqual([])
+  })
+
+  it.each(["drawer", "page"])("aborts a pending %s answer on remote memory replacement", async surface => {
+    let signal!: AbortSignal
+    let late!: (response: Response) => void
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      expect(new Headers(init.headers).get("X-Tally-Expected-Scope")).toBe(
+        encodeURIComponent(JSON.stringify(["owner1", "shop1", "owner"])),
+      )
+      if (url.includes("/plans")) return Response.json({ items: [] })
+      signal = init.signal!
+      return new Promise<Response>(resolve => { late = resolve })
+    }))
+    if (surface === "page") {
+      render(<AIPage />)
+      fireEvent.click(screen.getByText("哪些商品库存不足？"))
+    } else {
+      render(<AIDrawer />)
+      fireEvent(window, new CustomEvent("tally:ai-query", { detail: { query: "旧请求" } }))
+    }
+    await vi.waitFor(() => expect(signal).toBeDefined())
+    const key = "tally:memory-version:shop1"
+    window.localStorage.setItem(key, "another-version")
+    fireEvent(window, new StorageEvent("storage", { key, newValue: "another-version" }))
+    expect(signal.aborted).toBe(true)
+    await act(async () => late(new Response('event: chunk\ndata: {"content":"已过期"}\n\nevent: done\ndata: {}\n\n')))
     expect(screen.queryByText("已过期")).toBeNull()
     expect(window.localStorage.getItem(AI_HISTORY_KEY)).toBeNull()
   })

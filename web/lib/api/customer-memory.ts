@@ -1,3 +1,5 @@
+import { scopeHeaders } from "@/lib/expected-scope"
+import { withMemoryChange } from "@/lib/memory-version"
 import { z } from "zod"
 import { apiFetch } from "./client"
 
@@ -45,13 +47,14 @@ export type Supported = Extract<Evidence, { status: "supported" }>
 export type Source = z.infer<typeof source>
 
 export async function getCustomerEvidence(
-  tenantId: string, customerId: string, attribute: keyof typeof attributes, signal: AbortSignal,
+  scope: string, tenantId: string, customerId: string, attribute: keyof typeof attributes, signal: AbortSignal,
   expected?: Supported,
 ): Promise<Evidence | Source> {
   const route = expected ? "source" : "evidence"
   const data = await apiFetch<unknown>("/ai/customer-memory/" + route, {
     method: "POST",
     tenantId,
+    headers: scopeHeaders(scope),
     body: JSON.stringify({
       customer_id: customerId, attribute, expected_shop_id: tenantId,
       expected_evidence_id: expected?.evidence_id,
@@ -88,7 +91,7 @@ export function validCorrectionValue(value: string) {
 
 // Never replay the write. Only disclose a fresh read matching its new receipt.
 export async function correctCustomerEvidence(
-  tenantId: string, customerId: string, attribute: keyof typeof attributes,
+  scope: string, tenantId: string, customerId: string, attribute: keyof typeof attributes,
   expected: Matched, value: string, signal: AbortSignal,
 ) {
   if (process.env.NEXT_PUBLIC_MEMORUS_CORRECT !== "true" ||
@@ -96,9 +99,10 @@ export async function correctCustomerEvidence(
     throw new Error("Invalid correction")
   }
   signal.throwIfAborted()
-  const receipt = correction.parse(await apiFetch<unknown>("/ai/customer-memory/correct", {
+  const receipt = correction.parse(await withMemoryChange(tenantId, () => apiFetch<unknown>("/ai/customer-memory/correct", {
     method: "POST",
     tenantId,
+    headers: scopeHeaders(scope),
     body: JSON.stringify({
       customer_id: customerId, attribute, expected_shop_id: tenantId,
       expected_evidence_id: expected.evidence_id, expected_value: expected.value,
@@ -108,11 +112,11 @@ export async function correctCustomerEvidence(
     idempotencyKey: null,
     silent: true,
     signal,
-  }))
+  })))
   signal.throwIfAborted()
   if (receipt.status === "changed") return receipt
   if (receipt.evidence_id === expected.evidence_id) throw new Error("Unchanged receipt")
-  const fresh = await getCustomerEvidence(tenantId, customerId, attribute, signal)
+  const fresh = await getCustomerEvidence(scope, tenantId, customerId, attribute, signal)
   if (fresh.status !== "supported" || fresh.evidence_id !== receipt.evidence_id || fresh.value !== value) {
     throw new Error("Unverified correction")
   }
@@ -130,7 +134,7 @@ export type ForgetReceipt = z.infer<typeof forgetReceipt>
 
 // All versions are in scope. Even a second identical request could remove a newer entry.
 export async function forgetCustomerEvidence(
-  tenantId: string, customerId: string, attribute: keyof typeof attributes, signal: AbortSignal,
+  scope: string, tenantId: string, customerId: string, attribute: keyof typeof attributes, signal: AbortSignal,
 ): Promise<ForgetReceipt> {
   if (process.env.NEXT_PUBLIC_MEMORUS_FORGET !== "true" ||
     !tenantId || tenantId !== tenantId.trim() || !customerId || customerId !== customerId.trim() ||
@@ -138,9 +142,10 @@ export async function forgetCustomerEvidence(
     throw new Error("Invalid erasure scope")
   }
   signal.throwIfAborted()
-  const data = await apiFetch<unknown>("/ai/customer-memory/forget", {
+  const data = await withMemoryChange(tenantId, () => apiFetch<unknown>("/ai/customer-memory/forget", {
     method: "POST",
     tenantId,
+    headers: scopeHeaders(scope),
     body: JSON.stringify({
       customer_id: customerId, attribute, expected_shop_id: tenantId, confirm: "all_versions",
     }),
@@ -149,7 +154,7 @@ export async function forgetCustomerEvidence(
     idempotencyKey: null,
     silent: true,
     signal,
-  })
+  }))
   signal.throwIfAborted()
   return forgetReceipt.parse(data)
 }
@@ -168,7 +173,7 @@ export function validRevision(value: string) {
 }
 
 export async function verifyPaymentHandoff(
-  tenantId: string, customerId: string, revision: string | null, signal: AbortSignal,
+  scope: string, tenantId: string, customerId: string, revision: string | null, signal: AbortSignal,
 ): Promise<Supported | { status: "stale" }> {
   // Only an explicit null selects the single-use flow. Empty codes stay invalid.
   const claim = revision === null
@@ -180,6 +185,7 @@ export async function verifyPaymentHandoff(
   const data = await apiFetch<unknown>(claim ? "/ai/customer-memory/claim" : "/ai/customer-memory/verify", {
     method: "POST",
     tenantId,
+    headers: scopeHeaders(scope),
     body: JSON.stringify(claim ? { customer_id: customerId } : { customer_id: customerId, revision }),
     cache: "no-store",
     idempotencyKey: null,

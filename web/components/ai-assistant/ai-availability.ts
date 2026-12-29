@@ -1,5 +1,6 @@
 "use client"
 
+import { scopeHeaders } from "@/lib/expected-scope"
 import { useCallback, useEffect, useState } from "react"
 
 /**
@@ -32,9 +33,9 @@ export function unavailableReason(code: string | undefined | null): "not_configu
 }
 
 /** Calls the probe once and classifies the answer. Never throws. */
-export async function probeAIAvailability(signal?: AbortSignal): Promise<AIAvailability> {
+export async function probeAIAvailability(scope: string, signal?: AbortSignal): Promise<AIAvailability> {
   try {
-    const resp = await fetch(PROBE_URL, { method: "GET", signal, cache: "no-store", redirect: "error" })
+    const resp = await fetch(PROBE_URL, { method: "GET", headers: scopeHeaders(scope), signal, cache: "no-store", redirect: "error" })
     // An HTML sign-in page or an accepted request cannot authorize a cached transcript.
     if (resp.ok) {
       const data = await resp.json().catch(() => null)
@@ -51,7 +52,7 @@ export async function probeAIAvailability(signal?: AbortSignal): Promise<AIAvail
  * useAIAvailability probes once on mount. `markUnavailable` lets a failed send
  * (the probe raced a plan change, say) flip the same state.
  */
-export function useAIAvailability(): {
+export function useAIAvailability(scope: string): {
   availability: AIAvailability
   markUnavailable: (reason: Unavailable) => void
 } {
@@ -69,7 +70,7 @@ export function useAIAvailability(): {
       }
     }
     window.addEventListener(unavailableEvent, block)
-    probeAIAvailability(ctrl.signal).then((a) => {
+    probeAIAvailability(scope, ctrl.signal).then((a) => {
       if (ctrl.signal.aborted) return
       if (a === "unknown" || a === "available") setAvailability((prev) => prev === "unknown" ? a : prev)
       else markUnavailable(a)
@@ -78,7 +79,7 @@ export function useAIAvailability(): {
       ctrl.abort()
       window.removeEventListener(unavailableEvent, block)
     }
-  }, [markUnavailable])
+  }, [markUnavailable, scope])
 
   return { availability, markUnavailable }
 }

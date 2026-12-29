@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react"
 import { useSession } from "next-auth/react"
 import { Button } from "@/components/ui/button"
+import { expectedScope } from "@/lib/expected-scope"
+import { watchMemory } from "@/lib/memory-version"
 import { useRole } from "@/hooks/use-role"
 import {
   attributes, correctCustomerEvidence, forgetCustomerEvidence, getCustomerEvidence, validCorrectionValue,
@@ -28,11 +30,16 @@ export function CustomerMemoryPanel({ customer }: { customer: CustomerItem }) {
   const { known, role } = useRole()
   const user = session?.data?.user
   const tenantId = user?.tenantId
+  const scope = expectedScope(user)
+  const [revision, setRevision] = useState(0)
+  useEffect(() => {
+    if (tenantId) return watchMemory(tenantId, () => setRevision(n => n + 1), true)
+  }, [tenantId])
   if (process.env.NEXT_PUBLIC_MEMORUS_REVIEW !== "true" ||
     session?.status !== "authenticated" || !user?.id?.trim() || !known || role !== "owner" ||
-    !tenantId?.trim() || tenantId !== customer.tenant_id || !customer.id?.trim()) return null
+    !scope || !tenantId?.trim() || tenantId !== customer.tenant_id || !customer.id?.trim()) return null
 
-  return <Lookup key={JSON.stringify([user.id, tenantId, customer.id])} tenantId={tenantId} customer={customer} />
+  return <Lookup key={JSON.stringify([scope, customer.id, revision])} scope={scope} tenantId={tenantId} customer={customer} />
 }
 
 function SourceText({ content, value }: { content: string; value: string }) {
@@ -44,6 +51,14 @@ function SourceText({ content, value }: { content: string; value: string }) {
   if ((/^\d/.test(value) && /\d[.,]?$/.test(before)) ||
       (/\d$/.test(value) && /^[.,]?\d/.test(after))) return <>{content}</>
   return <>{before}<mark>{value}</mark>{after}</>
+}
+
+function ChatResetNotice() {
+  return (
+    <p className="text-xs text-muted-foreground">
+      提交后，本浏览器中这家门店的 AI 对话会清空，避免继续引用旧信息。即使未收到回执，对话也不会恢复。
+    </p>
+  )
 }
 
 function Correction({
@@ -72,6 +87,7 @@ function Correction({
         <>
           <p className="whitespace-pre-wrap break-words font-medium">新值　{draft}</p>
           <p className="text-xs text-muted-foreground">确认后更新这位客户的当前记忆。已有订单保持不变。</p>
+          <ChatResetNotice />
         </>
       ) : (
         <>
@@ -130,7 +146,7 @@ function startRequest(request: { current: AbortController | null }, onTimeout: (
   return { controller, finish }
 }
 
-function Handoff({ tenantId, customer }: { tenantId: string; customer: CustomerItem }) {
+function Handoff({ scope, tenantId, customer }: { scope: string; tenantId: string; customer: CustomerItem }) {
   const [code, setCode] = useState("")
   const [state, setState] = useState<Supported | "loading" | "empty" | "lost" | "stale" | "denied" | "error" | "timeout" | null>(null)
   const request = useRef<AbortController | null>(null)
@@ -166,7 +182,7 @@ function Handoff({ tenantId, customer }: { tenantId: string; customer: CustomerI
     window.clearTimeout(expiry.current)
     expiry.current = window.setTimeout(clear, 60_000)
     try {
-      const result = await verifyPaymentHandoff(tenantId, customer.id, claim ? null : code, controller.signal)
+      const result = await verifyPaymentHandoff(scope, tenantId, customer.id, claim ? null : code, controller.signal)
       if (!controller.signal.aborted) setState(result.status === "supported" ? result : claim ? "empty" : "stale")
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -249,6 +265,7 @@ function ForgetReview({ tenantId, customer, attribute, cancel, confirm }: {
       </div>
       <p>将删除此属性的全部在线版本，包括历史记录和确认前新增的版本。无法撤销。</p>
       <p className="text-xs text-muted-foreground">不影响订单、客户档案或其他属性。备份和外部副本需另行处理。</p>
+      <ChatResetNotice />
       <label className="flex min-h-11 cursor-pointer items-center gap-2">
         <input type="checkbox" className="size-5 shrink-0" checked={accepted}
           onChange={(event) => setAccepted(event.currentTarget.checked)} />
@@ -265,7 +282,7 @@ function ForgetReview({ tenantId, customer, attribute, cancel, confirm }: {
 
 type Result = ForgetReceipt | "confirm-forget" | "forgetting" | "forget-unknown" | Evidence | Source | (Supported & { verified: true }) | "loading" | "saving" | "unknown" | "denied" | "error" | "timeout" | null
 
-function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerItem }) {
+function Lookup({ scope, tenantId, customer }: { scope: string; tenantId: string; customer: CustomerItem }) {
   const customerId = customer.id
   const [handoff, setHandoff] = useState(false)
   const [attribute, setAttribute] = useState<keyof typeof attributes | "">("")
@@ -304,7 +321,7 @@ function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerIt
     const { controller, finish } = startRequest(request, () => setResult("forget-unknown"))
     setResult("forgetting")
     try {
-      const receipt = await forgetCustomerEvidence(tenantId, customerId, attribute, controller.signal)
+      const receipt = await forgetCustomerEvidence(scope, tenantId, customerId, attribute, controller.signal)
       if (!controller.signal.aborted) setResult(receipt)
     } catch (error) {
       if (controller.signal.aborted) return
@@ -323,8 +340,8 @@ function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerIt
     setResult(saving ? "saving" : "loading")
     try {
       const response = saving
-        ? await correctCustomerEvidence(tenantId, customerId, attribute, expected.current, expected.value, controller.signal)
-        : await getCustomerEvidence(tenantId, customerId, attribute, controller.signal, expected)
+        ? await correctCustomerEvidence(scope, tenantId, customerId, attribute, expected.current, expected.value, controller.signal)
+        : await getCustomerEvidence(scope, tenantId, customerId, attribute, controller.signal, expected)
       if (controller.signal.aborted) return
       // Reading the source must neither extend the snapshot nor revive it after expiry.
       if (!expected) expiry.current = window.setTimeout(clearResult, 60_000)
@@ -352,7 +369,7 @@ function Lookup({ tenantId, customer }: { tenantId: string; customer: CustomerIt
         </div>
         <p className="mt-1 text-xs text-muted-foreground">仅店主可查。结果将在一分钟后或离开窗口时隐藏。</p>
       </div>
-      {handoff ? <Handoff tenantId={tenantId} customer={customer} /> : <>
+      {handoff ? <Handoff scope={scope} tenantId={tenantId} customer={customer} /> : <>
       <div className="flex items-center gap-2">
         <select
           aria-label="记忆属性"

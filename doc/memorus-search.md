@@ -449,3 +449,27 @@ The 10-second UI timer is a client deadline. Successful read latency and the one
 Browser replay with TALLY_TEST_REVIEW_TIMEOUT=1 holds one refresh until the [timeout notice](memory-timeout-222.png),
 checks manual retry and verifies a [partial recall notice](memory-chat-222.png) through the SSE handler and proxy.
 The test injects a fixed model reply and recall status. Reload restores the authorized conversation without a live indicator.
+
+## R223 跨标签页与身份切换 / Cross-tab consistency
+
+店主提交更正或删除时，这家门店在本浏览器保存的 AI 对话会被清空。聊天正文缺少逐条事实的引用信息，
+本轮无法准确挑出受影响的句子。页面在[确认前提示清空范围](memory-reset-223.png)。发出请求前和请求结束后都更换门店版本，
+其中包括回执丢失或写入被拒绝的情况。请先核对当前记录，避免重复操作。仅打开确认页不会清空。
+
+同源的其他标签页监听版本变化，聊天页和抽屉会中止旧流、移除过时的上下文；旧版本缓存即使被恢复也不再加载。
+版本只用于判断缓存新旧，不证明服务端写入成功。浏览器禁止共享存储时只能在当前文档内通知。
+不覆盖同店以外的历史、其他浏览器、其他设备、离线导出、后台工具写入或服务端直接变更。
+
+Deploy this Web client and its Next proxy together. Reload old tabs after upgrading.
+Chat, the pending-plan probe and customer-memory requests carry X-Tally-Expected-Scope.
+The proxy compares the rendered user, shop and normalized role with its session before forwarding.
+The header is a consistency check only. Never use it as a credential or log its contents.
+A mismatch returns 403 with no-store. Backend authorization still applies. A pending request already sent to Go
+cannot be recalled by a client-side cancellation. Plan confirmation, cancellation and revert are unchanged.
+For rollback deploy the previous UI and proxy together and clear the previous history slot before reuse.
+
+To replay, enable the R222 deadline settings, TALLY_TEST_REVIEW_TABS=1, TALLY_TEST_CORRECT=1 and
+TALLY_TEST_FORGET=1 or lost. Use the tabs or tabs-lost profile in Memorus tally_review.py.
+The second page uses the same browser context. It verifies that a correction and an erasure clear both
+the visible transcript and local history, then checks that the next request has an empty history after reload.
+The test also sends three read-only requests with mismatched identity fields. It uses a local test issuer.

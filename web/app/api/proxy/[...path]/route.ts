@@ -1,4 +1,5 @@
 import { auth } from "@/auth"
+import { expectedScope, scopeHeaders, EXPECTED_SCOPE_HEADER } from "@/lib/expected-scope"
 import { NextRequest, NextResponse } from "next/server"
 
 const BACKEND_URL = process.env.BACKEND_URL ?? "http://tally-backend:18200"
@@ -27,6 +28,19 @@ async function handle(req: NextRequest, ctx: { params: Promise<{ path: string[] 
 
   const { path } = await ctx.params
   const subPath = path.join("/")
+  // Another tab can replace the cookie while this tab still displays the
+  // previous user's chat. Compare before consuming the body or contacting Go.
+  const scoped = subPath.startsWith("ai/customer-memory/") ||
+    (subPath === "ai/chat" && req.method === "POST") ||
+    (subPath === "ai/plans" && req.method === "GET" && req.nextUrl.searchParams.get("status") === "pending")
+  if (scoped) {
+    const scope = expectedScope(session?.user)
+    if (!scope || req.headers.get(EXPECTED_SCOPE_HEADER) !== scopeHeaders(scope)[EXPECTED_SCOPE_HEADER]) {
+      return NextResponse.json({ error: "ai_access_denied" }, {
+        status: 403, headers: { "cache-control": "no-store" },
+      })
+    }
+  }
   const search = req.nextUrl.search
   const url = `${BACKEND_URL}/api/v1/${subPath}${search}`
 
@@ -55,7 +69,7 @@ async function handle(req: NextRequest, ctx: { params: Promise<{ path: string[] 
     headers,
     cache: "no-store",
   }
-  if (forget) init.redirect = "error"
+  if (scoped) init.redirect = "error"
   if (!["GET", "HEAD"].includes(req.method)) {
     init.body = await req.text()
   }
@@ -76,7 +90,7 @@ async function handle(req: NextRequest, ctx: { params: Promise<{ path: string[] 
     })
   }
   const respHeaders = new Headers()
-  if (subPath.startsWith("ai/customer-memory/")) respHeaders.set("cache-control", "no-store")
+  if (scoped) respHeaders.set("cache-control", "no-store")
   const upstreamCT = upstream.headers.get("content-type")
   if (upstreamCT) respHeaders.set("content-type", upstreamCT)
   // Keep the download filename chosen by the backend (exports/*.csv).

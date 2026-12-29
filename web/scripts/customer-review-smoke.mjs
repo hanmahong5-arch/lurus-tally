@@ -34,7 +34,8 @@ try {
   await app.prepare()
   handle = app.getRequestHandler()
   browser = await chromium.launch({ executablePath: process.env.TALLY_TEST_CHROMIUM || undefined })
-  page = await browser.newPage({ baseURL, serviceWorkers: "block", hasTouch: true, viewport: { width: 390, height: 844 } })
+  const context = await browser.newContext({ baseURL, serviceWorkers: "block", hasTouch: true, viewport: { width: 390, height: 844 } })
+  page = await context.newPage()
   page.setDefaultTimeout(20000)
   page.on("request", req => {
     if (req.isNavigationRequest() && new URL(req.url()).pathname === "/customers" && !started) {
@@ -113,6 +114,48 @@ try {
   await first.click()
   await expect(attribute).toBeEnabled()
   timings.reloadMs = elapsed()
+  // Never move focus away from a live customer proof. Seed the other tab
+  // before lookup, then check the mounted transcript before any reload.
+  const tabs = process.env.TALLY_TEST_REVIEW_TABS === "1"
+  if (tabs && (process.env.TALLY_TEST_REVIEW_TIMEOUT !== "1" || process.env.TALLY_TEST_CORRECT !== "1" ||
+    !["1", "lost"].includes(process.env.TALLY_TEST_FORGET))) throw Error("incomplete two-tab fixture")
+  const chat = tabs ? await context.newPage() : null
+  const chatAnswer = "请核对客户档案。"
+  const chatInput = chat?.getByPlaceholder("问我关于库存、销售、客户的问题...")
+  const history = () => chat.evaluate(() => localStorage.getItem("tally_ai_history"))
+  async function askFresh(question) {
+    await chatInput.fill(question)
+    const sent = chat.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/api/proxy/ai/chat"))
+    await chatInput.press("Enter")
+    const body = (await sent).postDataJSON()
+    expect(body.message).toBe(question)
+    expect(body.history).toEqual([])
+    await expect(chat.getByText(chatAnswer).first()).toBeVisible()
+    await expect.poll(history).toContain(question)
+    await expect.poll(history).toContain(chatAnswer)
+  }
+  async function expectCleared() {
+    await expect(chatInput).toBeEnabled()
+    await expect(chat.getByText(chatAnswer)).toHaveCount(0)
+    await expect(chat.getByText(/青松商行还是/)).toHaveCount(0)
+    await expect.poll(history).toBeNull()
+  }
+  async function checkReloadAndAsk(question) {
+    await chat.bringToFront()
+    await expectCleared()
+    const probe = chat.waitForResponse(r => new URL(r.url()).pathname === "/api/proxy/ai/plans")
+    await chat.reload()
+    expect((await probe).status()).toBe(200)
+    await expectCleared()
+    await askFresh(question)
+    await page.bringToFront()
+  }
+  if (chat) {
+    stage("tabs-seed")
+    await chat.goto("/ai")
+    await askFresh("青松商行还是月结30天吗？")
+    await page.bringToFront()
+  }
   const revision = process.env.TALLY_TEST_HANDOFF_REVISION
   const verifyHandoff = async metric => {
     if (!revision) return
@@ -213,6 +256,23 @@ try {
     timings.shiftPx = await page.evaluate(() => window.queryShift)
     expect(timings.shiftPx).toBeGreaterThanOrEqual(0)
   }
+  const scopeHeader = "X-Tally-Expected-Scope"
+  const scope = await res.request().headerValue(scopeHeader)
+  if (!scope) throw Error("missing expected scope")
+  if (chat) {
+    stage("tabs-stale-scope")
+    const [user, tenant, role] = JSON.parse(decodeURIComponent(scope))
+    for (const mismatch of [[user + "-other", tenant, role], [user, tenant + "-other", role], [user, tenant, "manager"]]) {
+      const denied = await page.request.post("/api/proxy/ai/customer-memory/evidence", {
+        headers: { [scopeHeader]: encodeURIComponent(JSON.stringify(mismatch)) },
+        data: res.request().postDataJSON(), maxRedirects: 0,
+      })
+      expect(denied.status()).toBe(403)
+      expect(denied.headers()["cache-control"]).toContain("no-store")
+      expect(await denied.json()).toEqual({ error: "ai_access_denied" })
+      await denied.dispose()
+    }
+  }
   if (process.env.TALLY_TEST_REVIEW_TIMEOUT === "1") {
     stage("evidence-timeout")
     const route = "**/api/proxy/ai/customer-memory/evidence"
@@ -282,6 +342,10 @@ try {
     expect(currentID).not.toBe(evidence)
     await expect(panel).toContainText(currentID)
     await expect(panel).toContainText(currentValue)
+    if (chat) {
+      stage("tabs-corrected")
+      await expectCleared()
+    }
     await sourceButton.tap()
     await expect(panel.locator("blockquote")).toContainText(currentValue)
     // Lose only the response to an actual committed correction. A manual
@@ -316,6 +380,10 @@ try {
   await expect(panel).not.toContainText(currentValue)
   await page.keyboard.press("Escape")
   await expect(panel).toHaveCount(0)
+  if (chat) {
+    stage("tabs-reload-after-correction")
+    await checkReloadAndAsk("青松商行还是货到付款吗？")
+  }
   if (mode === "recovery") {
     // Simulate a complete document whose client runtime never starts.
     // The recovery action must be present without any React handler.
@@ -345,6 +413,11 @@ try {
   const eraseBody = { expected_shop_id: shop, customer_id: customer, attribute: "payment_method", confirm: "all_versions" }
   const forgetMode = process.env.TALLY_TEST_FORGET
   let forgetAttempts = 0
+  if (chat) {
+    stage("tabs-before-erase")
+    await expect(chat.getByText(chatAnswer).first()).toBeVisible()
+    await expect.poll(history).toContain("货到付款")
+  }
   if (forgetMode === "1" || forgetMode === "lost") {
     stage("forget-" + forgetMode)
     page.on("request", req => { if (req.url().endsWith("/customer-memory/forget")) forgetAttempts++ })
@@ -392,7 +465,9 @@ try {
     }
   } else {
     // Another client erases the fact between viewing a receipt and opening it.
-    const erased = await page.request.post("/api/proxy/ai/customer-memory/forget", { data: eraseBody })
+    const erased = await page.request.post("/api/proxy/ai/customer-memory/forget", {
+      headers: { [scopeHeader]: scope }, data: eraseBody, maxRedirects: 0,
+    })
     expect(erased.status()).toBe(200)
     await sourceButton.tap()
     await expect(panel).toContainText("记录已变更或失效")
@@ -408,6 +483,16 @@ try {
     timings.lostForgetResponse = forgetMode === "lost"
   }
   await verifyHandoff("staleAfterEraseMs")
+  if (chat) {
+    stage("tabs-erased")
+    await expectCleared()
+    stage("tabs-reload-after-erasure")
+    await checkReloadAndAsk("当前有哪些客户？")
+    await chat.getByRole("button", { name: "清空对话" }).click()
+    await expectCleared()
+    await chat.close()
+    timings.tabsChecked = true
+  }
   if (process.env.TALLY_TEST_REVIEW_TIMEOUT === "1") {
     stage("chat-recall")
     await page.goto("/ai")

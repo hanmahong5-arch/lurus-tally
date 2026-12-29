@@ -22,7 +22,7 @@ describe("streamChat ai_not_configured", () => {
     )
     vi.stubGlobal("fetch", fetchMock)
     const cb = mkCallbacks()
-    streamChat("hi", [], cb)
+    streamChat("hi", [], cb, "scope")
     await vi.waitFor(() => expect(cb.onNotConfigured).toHaveBeenCalledTimes(1))
     expect(cb.onError).not.toHaveBeenCalled()
     expect(fetchMock).toHaveBeenCalledTimes(1) // no retry
@@ -31,7 +31,7 @@ describe("streamChat ai_not_configured", () => {
   it("other HTTP failures still go to onError", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "boom" }), { status: 500 })))
     const cb = mkCallbacks()
-    streamChat("hi", [], cb)
+    streamChat("hi", [], cb, "scope")
     await vi.waitFor(() => expect(cb.onError).toHaveBeenCalledWith("boom"))
     expect(cb.onNotConfigured).not.toHaveBeenCalled()
   })

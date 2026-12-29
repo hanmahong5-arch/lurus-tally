@@ -9,7 +9,8 @@ import { AINotConfigured } from "@/components/ai-assistant/AINotConfigured"
 import { AI_NOT_ENTITLED_ERR, useAIAvailability } from "@/components/ai-assistant/ai-availability"
 import { useGlobalShortcut } from "@/hooks/useGlobalShortcut"
 import { useFocusTrap } from "@/hooks/useFocusTrap"
-import { clearHistoryStorage, promptHistory, useChatHistory, useChatScope } from "@/components/ai-assistant/chat-history"
+import { memoryVersion } from "@/lib/memory-version"
+import { type ChatBinding, clearHistoryStorage, promptHistory, useChatHistory, useChatScope } from "@/components/ai-assistant/chat-history"
 import { trackEvent } from "@/lib/telemetry"
 import { Button } from "@/components/ui/button"
 
@@ -25,17 +26,18 @@ import { Button } from "@/components/ui/button"
  * current assistant message's content so the user sees a typewriter effect.
  */
 export function AIDrawer() {
-  const scope = useChatScope()
-  return scope ? <ScopedAIDrawer key={scope} scope={scope} /> : null
+  const binding = useChatScope()
+  return binding ? <ScopedAIDrawer key={JSON.stringify(binding)} binding={binding} /> : null
 }
 
-function ScopedAIDrawer({ scope }: { scope: string }) {
+function ScopedAIDrawer({ binding }: { binding: ChatBinding }) {
+  const { scope, shop, version } = binding
   const [open, setOpen] = useState(false)
   const [input, setInput] = useState("")
   const [isLoading, setIsLoading] = useState(false)
   // Probed once on mount, and flipped by a send that learns the assistant is
   // not enabled; "未开通" shows the empty state and stops all sends.
-  const { availability, markUnavailable } = useAIAvailability()
+  const { availability, markUnavailable } = useAIAvailability(scope)
   const notConfigured = availability !== "available" && availability !== "unknown"
   // ⌘K hands the drawer a query. The query lives in a ref and is cleared only
   // when the send timer fires: clearing it earlier (or in state read by the
@@ -46,7 +48,7 @@ function ScopedAIDrawer({ scope }: { scope: string }) {
   const sendRef = useRef<(text: string) => void>(() => {})
   const inputRef = useRef<HTMLInputElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
-  const { messages, setMessages, cancelRef } = useChatHistory(scope, availability)
+  const { messages, setMessages, cancelRef } = useChatHistory(binding, availability)
   const panelRef = useRef<HTMLDivElement>(null)
   // Records how the drawer was last opened so the ai_drawer_open telemetry can
   // attribute the trigger. Set by each opener before flipping `open` to true.
@@ -97,7 +99,7 @@ function ScopedAIDrawer({ scope }: { scope: string }) {
   // cleanup cancels it and the next run re-schedules, because the ref is only
   // cleared inside the timer callback — so /ai/chat is called exactly once.
   useEffect(() => {
-    if (!pendingQueryRef.current || !open || isLoading || notConfigured) return
+    if (!pendingQueryRef.current || !open || isLoading || notConfigured || memoryVersion(shop) !== version) return
     const timer = setTimeout(() => {
       const q = pendingQueryRef.current
       if (!q) return
@@ -105,7 +107,7 @@ function ScopedAIDrawer({ scope }: { scope: string }) {
       sendRef.current(q)
     }, 150)
     return () => clearTimeout(timer)
-  }, [autoSendTick, open, isLoading, notConfigured])
+  }, [autoSendTick, open, isLoading, notConfigured, shop, version])
 
   // Auto-focus input when drawer opens.
   useEffect(() => {
@@ -131,7 +133,7 @@ function ScopedAIDrawer({ scope }: { scope: string }) {
     // override lets a suggestion chip (or any programmatic trigger) send text
     // directly, without a race on the debounced input state.
     const text = (override ?? input).trim()
-    if (!text || isLoading || notConfigured) return
+    if (!text || isLoading || notConfigured || memoryVersion(shop) !== version) return
 
     setInput("")
 
@@ -225,12 +227,12 @@ function ScopedAIDrawer({ scope }: { scope: string }) {
           return updated
         })
       },
-    })
+    }, scope)
 
     cancelRef.current = cancel
     // assistantIdx used for reference only; streaming updates use prev tail.
     void assistantIdx
-  }, [input, isLoading, notConfigured, messages, markUnavailable, cancelRef, setMessages])
+  }, [input, isLoading, notConfigured, messages, markUnavailable, cancelRef, setMessages, scope, shop, version])
 
   // The auto-send timer always calls the latest sendMessage.
   useEffect(() => {

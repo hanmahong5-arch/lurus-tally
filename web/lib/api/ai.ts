@@ -1,3 +1,4 @@
+import { scopeHeaders } from "@/lib/expected-scope"
 /**
  * AI assistant API client for Tally.
  *
@@ -106,7 +107,8 @@ export function streamChat(
     // UI can show a friendly empty state rather than an error. Falls back to
     // onError when the caller does not provide it.
     onNotConfigured?: () => void
-  }
+  },
+  scope: string,
 ): () => void {
   const controller = new AbortController()
 
@@ -115,7 +117,7 @@ export function streamChat(
     try {
       resp = await fetch(`${BASE}/ai/chat`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...scopeHeaders(scope) },
         body: JSON.stringify({ message, history }),
         signal: controller.signal,
       })
