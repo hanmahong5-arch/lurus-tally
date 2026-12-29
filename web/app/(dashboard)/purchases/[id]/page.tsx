@@ -37,7 +37,8 @@ import { Label } from "@/components/ui/label"
 import { ErrorBanner } from "@/components/ui/error-banner"
 import { EmptyState } from "@/components/ui/empty-state"
 import { Skeleton } from "@/components/ui/skeleton"
-import { formatCNY, formatDate, formatDateTime } from "@/lib/format"
+import { shopDay } from "@/lib/invoice-timing"
+import { formatCNY, formatDateTime } from "@/lib/format"
 import { extractApiError } from "@/lib/api/errors"
 import { getProduct } from "@/lib/api/products"
 import { saveBillCopy } from "@/lib/bill-copy"
@@ -374,7 +375,7 @@ export default function PurchaseDetailPage() {
         }
         subtitle={
           <>
-            单据日期：{formatDate(head.bill_date)}
+            单据日期：{shopDay(head.bill_date)?.replaceAll("-", "/") ?? "—"}
             {head.approved_at && `　审核时间：${formatDateTime(head.approved_at)}`}
           </>
         }

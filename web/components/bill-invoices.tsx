@@ -7,7 +7,8 @@ import { InvoiceRegisterSheet, type InvoicePreset } from "@/components/invoice-r
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { listInvoices, moneyGt, remainingToInvoice, sumMoney, type Invoice, type InvoiceDirection } from "@/lib/api/invoices"
-import { formatCNY, formatDate } from "@/lib/format"
+import { invoiceTiming, shopDay } from "@/lib/invoice-timing"
+import { formatCNY } from "@/lib/format"
 
 /** One page is plenty: a bill rarely carries more than a handful of live invoices. */
 const PAGE_SIZE = 100
@@ -31,12 +32,20 @@ interface Props {
  * Bill-detail panel: invoices registered against this bill, plus a shortcut that
  * opens the 登记发票 drawer with this bill already ticked.
  */
-export function BillInvoices({ kind, billId, partnerId, partnerName, approved, billNo, billDate, totalAmount, returnedAmount }: Props) {
+export function BillInvoices(props: Props) {
   const tenantId = useTenantId()
+  if (!tenantId || !props.approved) return null
+  // Drop the previous tenant's results and any open drawer before the next paint.
+  const scope = JSON.stringify([tenantId, props.kind, props.partnerId, props.billId, props.billDate])
+  return <ScopedInvoices key={scope} {...props} tenantId={tenantId} />
+}
+
+function ScopedInvoices({ tenantId, kind, billId, partnerId, partnerName, approved, billNo, billDate, totalAmount, returnedAmount }: Props & { tenantId: string }) {
   const direction: InvoiceDirection = kind === "sale" ? "out" : "in"
   const [rows, setRows] = useState<{ invoice: Invoice; amount: string }[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [inconsistent, setInconsistent] = useState(false)
   const [truncated, setTruncated] = useState(false)
   const [open, setOpen] = useState(false)
   // The drawer resets its form whenever its preset changes identity. Freeze the
@@ -54,9 +63,18 @@ export function BillInvoices({ kind, billId, partnerId, partnerName, approved, b
         .then((res) => {
           if (isCancelled()) return
           const mine: { invoice: Invoice; amount: string }[] = []
+          let invalid = false
           for (const inv of res.items ?? []) {
-            for (const l of (inv.links ?? []).filter((x) => x.bill_id === billId)) mine.push({ invoice: inv, amount: l.amount })
+            const links = (inv.links ?? []).filter((x) => x.bill_id === billId)
+            if (links.length === 0) continue
+            if (links.length !== 1 || inv.status !== "issued" || inv.red_of_id !== null ||
+                inv.direction !== direction || inv.partner_id !== partnerId) {
+              invalid = true
+              continue
+            }
+            mine.push({ invoice: inv, amount: links[0].amount })
           }
+          setInconsistent(invalid)
           setRows(mine)
           setTruncated(res.total > (res.items ?? []).length)
         })
@@ -109,7 +127,7 @@ export function BillInvoices({ kind, billId, partnerId, partnerName, approved, b
           <Button
             size="sm"
             variant="outline"
-            disabled={loading}
+            disabled={loading || inconsistent || !!error}
             onClick={() => {
               setFrozenPreset(preset)
               setOpen(true)
@@ -125,7 +143,7 @@ export function BillInvoices({ kind, billId, partnerId, partnerName, approved, b
         <p className="text-sm text-muted-foreground">加载中...</p>
       ) : error ? (
         <p className="text-sm text-destructive">{error}</p>
-      ) : rows.length === 0 ? (
+      ) : inconsistent && !rows.length ? null : rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           {truncated ? "只核对了最近的一部分发票，没有找到关联本单的发票，更早的发票可能没有显示" : "还没有登记发票"}
         </p>
@@ -135,12 +153,14 @@ export function BillInvoices({ kind, billId, partnerId, partnerName, approved, b
             <li key={invoice.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2">
               <span className="font-mono text-xs">{invoice.invoice_no}</span>
               <Badge tone="neutral">{invoice.invoice_type}</Badge>
-              <span className="text-muted-foreground">{formatDate(invoice.issue_date)}</span>
+              <span className="text-muted-foreground">{shopDay(invoice.issue_date)?.replaceAll("-", "/") ?? "—"}</span>
+              <span className="text-xs text-muted-foreground">{invoiceTiming(billDate, invoice.issue_date)}</span>
               <span className="ml-auto font-mono tabular-nums">本单关联 {formatCNY(amount)}</span>
             </li>
           ))}
         </ul>
       )}
+      {inconsistent && <p role="alert" className="mt-2 text-xs text-destructive">部分发票关联无法核实，请刷新后再登记。</p>}
       {truncated && rows.length > 0 && (
         <p className="mt-2 text-xs text-muted-foreground">只核对了最近的一部分发票，更早的发票可能没有显示</p>
       )}

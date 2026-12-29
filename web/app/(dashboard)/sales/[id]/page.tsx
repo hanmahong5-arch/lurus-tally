@@ -21,7 +21,8 @@ import { useTenantId } from "@/hooks/use-tenant-id"
 import { useRole } from "@/hooks/use-role"
 import { useProductNames } from "@/hooks/use-product-names"
 import { useBillPartyNames } from "@/hooks/use-bill-party-names"
-import { formatCNY, formatDate, formatDateTime } from "@/lib/format"
+import { shopDay } from "@/lib/invoice-timing"
+import { formatCNY, formatDateTime } from "@/lib/format"
 import { BillInvoices } from "@/components/bill-invoices"
 import { AuditTrail } from "@/components/audit-trail"
 import { CloudPrintButton } from "@/components/print/cloud-print-button"
@@ -333,7 +334,7 @@ export default function SaleDetailPage() {
         }
         subtitle={
           <>
-            单据日期：{formatDate(head.bill_date)}
+            单据日期：{shopDay(head.bill_date)?.replaceAll("-", "/") ?? "—"}
             {head.approved_at && `　审核时间：${formatDateTime(head.approved_at)}`}
           </>
         }
